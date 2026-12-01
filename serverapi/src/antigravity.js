@@ -191,10 +191,9 @@ function postRequest(endpointUrl, bodyData, accessToken, timeoutMs = 600000, acc
 
 export async function onboardUser(accessToken, accountKey = '') {
   try {
-    const fp = getAccountFingerprint(accessToken, accountKey);
     const res = await postRequest(
       `${CLOUD_CODE_ENDPOINT}/v1internal:loadCodeAssist`,
-      { metadata: { ...CLIENT_METADATA, sessionId: fp.sessionId } },
+      { metadata: CLIENT_METADATA },
       accessToken,
       600000,
       accountKey
@@ -213,10 +212,8 @@ export async function onboardUser(accessToken, accountKey = '') {
 
 export async function fetchUserQuotas(accessToken, projectId, accountKey = '', throwOnError = false) {
   try {
-    const fp = getAccountFingerprint(accessToken, accountKey);
     const body = {
-      project: projectId || 'aicode-consumers',
-      metadata: { ...CLIENT_METADATA, sessionId: fp.sessionId }
+      project: projectId || 'aicode-consumers'
     };
     const res = await postRequest(`${CLOUD_CODE_ENDPOINT}/v1internal:fetchAvailableModels`, body, accessToken, 20000, accountKey);
     return res;
@@ -229,10 +226,8 @@ export async function fetchUserQuotas(accessToken, projectId, accountKey = '', t
 
 // Mesmo método usado pelo cliente Gemini para consultar as janelas da conta.
 export async function fetchUserQuotaBuckets(accessToken, projectId, accountKey = '') {
-  const fp = getAccountFingerprint(accessToken, accountKey);
   const body = {
-    project: projectId || 'aicode-consumers',
-    metadata: { ...CLIENT_METADATA, sessionId: fp.sessionId }
+    project: projectId || 'aicode-consumers'
   };
   let last;
   for(const host of [DAILY_ENDPOINT,CLOUD_CODE_ENDPOINT]) {
