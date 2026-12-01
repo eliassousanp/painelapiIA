@@ -339,6 +339,10 @@ $keyModels = [
     'gpt-oss-120b-medium' => ['name' => 'GPT-OSS 120B (Medium)', 'tag' => 'OpenAI', 'color' => 'bg-amber-500']
 ];
 
+function isDisplayedQuotaModel(string $id): bool {
+    return (bool)preg_match('/gemini.*(?:3[.\-]8|(?:^|[.\-])4(?:[.\-]|$))|claude.*(?:sonnet|opus)/i', $id);
+}
+
 // Consolidar a capacidade total de cada modelo somando todas as contas ativas do pool
 // (Exclui modelos obsoletos abaixo de 3.8 e contabiliza Opus apenas de contas confirmadas)
 $poolModelStats = [];
@@ -350,6 +354,7 @@ foreach ($accounts as $acc) {
 
     foreach ($models as $mKey => $mInfo) {
         if (!is_array($mInfo)) continue;
+        if (!isDisplayedQuotaModel($mKey)) continue;
         // Filtra modelos descontinuados abaixo do 3.8
         if (preg_match('/(2\.5|3\.5|3\.6|3\.7)/i', $mKey)) continue;
 
@@ -367,6 +372,10 @@ foreach ($accounts as $acc) {
                 'estimatedCapacity' => 0,
                 'estimatedCount' => 0,
                 'quotaAmounts' => [],
+                'tokenTotal' => 0,
+                'tokenAccounts' => 0,
+                'tokenType' => null,
+                'tokenMixed' => false,
                 'activeAccountsCount' => 0,
                 'nextResetTime' => null
             ];
@@ -375,6 +384,14 @@ foreach ($accounts as $acc) {
         $fraction = (float)($mInfo['quotaInfo']['remainingFraction'] ?? 1.0);
 
         $resetTime = $mInfo['quotaInfo']['resetTime'] ?? null;
+        $tokenBuckets = array_values(array_filter($mInfo['quotaInfo']['buckets'] ?? [], fn($bucket) => isset($bucket['remainingAmount']) && preg_match('/^\d+$/', (string)$bucket['remainingAmount']) && stripos((string)($bucket['tokenType'] ?? ''), 'token') !== false));
+        if (count($tokenBuckets) === 1 && (float)$tokenBuckets[0]['remainingAmount'] <= PHP_INT_MAX - $poolModelStats[$mKey]['tokenTotal']) {
+            $type = $tokenBuckets[0]['tokenType'];
+            if ($poolModelStats[$mKey]['tokenType'] !== null && $poolModelStats[$mKey]['tokenType'] !== $type) $poolModelStats[$mKey]['tokenMixed'] = true;
+            $poolModelStats[$mKey]['tokenType'] = $type;
+            $poolModelStats[$mKey]['tokenTotal'] += (int)$tokenBuckets[0]['remainingAmount'];
+            $poolModelStats[$mKey]['tokenAccounts']++;
+        }
         foreach (($mInfo['quotaInfo']['buckets'] ?? []) as $bucket) {
             if (isset($bucket['remainingAmount']) && preg_match('/^\d+$/', (string)$bucket['remainingAmount'])) {
                 $poolModelStats[$mKey]['quotaAmounts'][] = [
@@ -571,6 +588,7 @@ require_once __DIR__ . '/includes/header.php';
                                 </div>
                                 <div class="h-1.5 rounded-full overflow-hidden bg-gray-700" role="progressbar" aria-label="Cota <?= htmlspecialchars($modelId, ENT_QUOTES, 'UTF-8') ?>" aria-valuemin="0" aria-valuemax="100"<?= $percent === null ? '' : ' aria-valuenow="' . $percent . '"' ?>><div class="h-full <?= $group['bar'] ?>" style="width: <?= $percent ?? 0 ?>%"></div></div>
                                 <p class="text-[10px] text-[var(--text-muted)]"><?= $stat['fractionCount'] ? $stat['fractionCount'] . ' conta(s) com percentual informado' : 'Cota e acesso não confirmados' ?></p>
+                                <p class="text-[11px] text-[var(--text-muted)]">Tokens restantes: <strong class="text-[var(--text-heading)]"><?= $stat['tokenAccounts'] && !$stat['tokenMixed'] ? number_format($stat['tokenTotal'], 0, ',', '.') . ' ' . htmlspecialchars($stat['tokenType'], ENT_QUOTES, 'UTF-8') . ' (' . $stat['tokenAccounts'] . ' conta(s) informadas)' : 'total não informado' ?></strong></p>
                             </div>
                         <?php endforeach; ?>
                     <?php endif; ?>
@@ -747,6 +765,7 @@ require_once __DIR__ . '/includes/header.php';
                                 <i class="fa-solid fa-arrows-rotate mr-1"></i> Sincronizar esta conta
                             </button>
                         <?php endif; ?>
+                        <?php $modelsQuotas = array_filter($modelsQuotas, fn($model, $id) => is_string($id) && isDisplayedQuotaModel($id), ARRAY_FILTER_USE_BOTH); ?>
                         <?php if (empty($modelsQuotas)): ?>
                             <p class="text-xs text-gray-400">Nenhuma cota informada para esta conta.</p>
                         <?php else: ?>
