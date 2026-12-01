@@ -597,6 +597,30 @@ require_once __DIR__ . '/includes/header.php';
 
     const providersList = <?= json_encode($providers) ?>;
 
+    function appendModelGroups(select, provider, models, routing = false) {
+        const groups = new Map();
+        models.forEach(m => {
+            const id = m.upstream_model.toLowerCase();
+            const gemini = id.match(/gemini[-_.]?(\d+)(?:[-_.](\d+))?/);
+            const family = gemini ? `Gemini ${gemini[1]}${gemini[2] ? '.' + gemini[2] : ''}` :
+                id.includes('sonnet') ? 'Claude Sonnet' : id.includes('opus') ? 'Claude Opus' : 'Outros modelos';
+            if (!groups.has(family)) groups.set(family, []);
+            groups.get(family).push(m);
+        });
+        for (const [family, entries] of groups) {
+            const group = document.createElement('optgroup');
+            group.label = `${provider.name} — ${family}`;
+            entries.sort((a, b) => a.upstream_model.localeCompare(b.upstream_model)).forEach(m => {
+                const opt = document.createElement('option');
+                opt.value = routing ? `${provider.id}::${m.upstream_model}` : m.upstream_model;
+                if (routing) { opt.dataset.model = m.upstream_model; opt.dataset.provider = String(provider.id); }
+                opt.textContent = `${m.name} (${m.upstream_model})`;
+                group.appendChild(opt);
+            });
+            select.appendChild(group);
+        }
+    }
+
     function setRoutingChoice(tier, select) {
         const option=select.selectedOptions[0];
         document.getElementById(`model_routing_${tier}_model`).value=option?.dataset.model || '';
@@ -618,20 +642,7 @@ require_once __DIR__ . '/includes/header.php';
             // Agrupa modelos por provedor usando <optgroup> para poder escolher de qualquer provedor!
             providersList.forEach(p => {
                 const pModels = providerModelsMap[p.id] || [];
-                if (pModels.length > 0) {
-                    const group = document.createElement("optgroup");
-                    group.label = "Provedor: " + p.name;
-                    
-                    pModels.forEach(m => {
-                        const opt = document.createElement("option");
-                        opt.value = `${p.id}::${m.upstream_model}`;
-                        opt.dataset.model = m.upstream_model;
-                        opt.dataset.provider = String(p.id);
-                        opt.textContent = `${m.name} (${m.upstream_model})`;
-                        group.appendChild(opt);
-                    });
-                    sel.appendChild(group);
-                }
+                if (pModels.length > 0) appendModelGroups(sel, p, pModels, true);
             });
 
             if (currentVal) sel.value = currentVal;
@@ -644,28 +655,14 @@ require_once __DIR__ . '/includes/header.php';
         selectEl.innerHTML = '<option value="">-- Selecione o modelo do provedor --</option>';
 
         if (provId && providerModelsMap[provId] && providerModelsMap[provId].length > 0) {
-            providerModelsMap[provId].forEach(m => {
-                const opt = document.createElement("option");
-                opt.value = m.upstream_model;
-                opt.textContent = `${m.name} (${m.upstream_model})`;
-                selectEl.appendChild(opt);
-            });
+            const provider = providersList.find(p => String(p.id) === String(provId));
+            if (provider) appendModelGroups(selectEl, provider, providerModelsMap[provId]);
             selectEl.classList.remove("hidden");
         } else if (!provId) {
             // Mostra modelos de todos os provedores agrupados se nenhum provedor for filtrado
             providersList.forEach(p => {
                 const pModels = providerModelsMap[p.id] || [];
-                if (pModels.length > 0) {
-                    const group = document.createElement("optgroup");
-                    group.label = "Provedor: " + p.name;
-                    pModels.forEach(m => {
-                        const opt = document.createElement("option");
-                        opt.value = m.upstream_model;
-                        opt.textContent = `${m.name} (${m.upstream_model})`;
-                        selectEl.appendChild(opt);
-                    });
-                    selectEl.appendChild(group);
-                }
+                if (pModels.length > 0) appendModelGroups(selectEl, p, pModels);
             });
             selectEl.classList.remove("hidden");
         } else {
