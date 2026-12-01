@@ -131,6 +131,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                     $sync = gateway_request('auth/antigravity/sync', 'GET', null, 300);
                     if (!$sync['success']) {
                         $error = 'Não foi possível atualizar o catálogo das contas: ' . ($sync['error'] ?? 'falha na sincronização.');
+                        foreach (($sync['data']['results'] ?? []) as $result) {
+                            if (($result['success'] ?? true) === false) {
+                                $error .= ' Conta #' . (int)($result['id'] ?? 0) . ': ' . ($result['error'] ?? 'Erro desconhecido.');
+                            }
+                        }
                     } elseif (array_filter($sync['data']['results'] ?? [], fn($result) => empty($result['catalogUpdated']))) {
                         $error = 'Não foi possível atualizar o catálogo de todas as contas; os últimos modelos consultados foram preservados.';
                     } else {
