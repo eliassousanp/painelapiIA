@@ -211,7 +211,7 @@ export async function onboardUser(accessToken, accountKey = '') {
   return 'aicode-consumers';
 }
 
-export async function fetchUserQuotas(accessToken, projectId, accountKey = '') {
+export async function fetchUserQuotas(accessToken, projectId, accountKey = '', throwOnError = false) {
   try {
     const fp = getAccountFingerprint(accessToken, accountKey);
     const body = {
@@ -222,6 +222,7 @@ export async function fetchUserQuotas(accessToken, projectId, accountKey = '') {
     return res;
   } catch (err) {
     console.warn('[Antigravity] Erro ao buscar cotas:', err.message || err);
+    if (throwOnError) throw err;
     return null;
   }
 }
@@ -241,7 +242,7 @@ export async function fetchUserQuotaBuckets(accessToken, projectId, accountKey =
       return data;
     } catch(error) {last=error;}
   }
-  throw new Error(`Não foi possível consultar as janelas de cota do Google: ${String(last?.message || 'erro desconhecido').slice(0,200)}`);
+  throw last || new Error('Não foi possível consultar as janelas de cota do Google.');
 }
 
 /**

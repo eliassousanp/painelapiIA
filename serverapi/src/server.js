@@ -316,10 +316,16 @@ async function syncSingleAccount(acc, shouldProbeOpus = false) {
 
   // Catálogo e janelas são fontes distintas; preservar a última consulta válida se ambas falharem.
   const accKey = acc.email || String(acc.id);
-  const [catalogResult,bucketsResult]=await Promise.allSettled([fetchUserQuotas(token,acc.project_id,accKey),fetchUserQuotaBuckets(token,acc.project_id,accKey)]);
+  const [catalogResult,bucketsResult]=await Promise.allSettled([fetchUserQuotas(token,acc.project_id,accKey,true),fetchUserQuotaBuckets(token,acc.project_id,accKey)]);
   let quotas=catalogResult.status==='fulfilled' && catalogResult.value?.models ? catalogResult.value : null;
   const buckets=bucketsResult.status==='fulfilled' ? bucketsResult.value : null;
-  if (!quotas && !buckets) throw new Error('O Google não retornou as cotas; a última consulta válida foi preservada.');
+  if (!quotas && !buckets) {
+    const errors = [catalogResult.reason, bucketsResult.reason].filter(Boolean);
+    const statuses = [...new Set(errors.map(e => Number(e.status || e.statusCode)).filter(Number.isInteger))];
+    const codes = [...new Set(errors.map(e => e.code).filter(c => typeof c === 'string' && /^[A-Z0-9_]+$/.test(c)))];
+    const detail = [...statuses.map(s => `HTTP ${s}`), ...codes].join(', ');
+    throw new Error(`O Google não retornou as cotas${detail ? ` (${detail})` : ' (resposta inválida ou tempo esgotado)'}; a última consulta válida foi preservada.`);
+  }
   if (!quotas) {
     const [rows]=await pool.query('SELECT quotas_json FROM antigravity_accounts WHERE id = ?', [acc.id]);
     try {quotas=rows[0]?.quotas_json ? JSON.parse(rows[0].quotas_json) : {models:{}};} catch {quotas={models:{}};}

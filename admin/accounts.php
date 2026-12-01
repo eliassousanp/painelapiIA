@@ -17,7 +17,8 @@ if (isset($_GET['ajax_verify_quotas']) || isset($_GET['ajax_sync']) || isset($_G
     $accId = !empty($_REQUEST['account_id']) ? (int)$_REQUEST['account_id'] : 0;
     $syncEndpoint = $accId > 0 ? "auth/antigravity/sync?id={$accId}" : "auth/antigravity/sync";
 
-    $res = gateway_request($syncEndpoint, 'GET', null, 50);
+    set_time_limit(0);
+    $res = gateway_request($syncEndpoint, 'GET', null, 300);
     if ($res['success']) {
         echo json_encode([
             'success' => true,
@@ -27,7 +28,8 @@ if (isset($_GET['ajax_verify_quotas']) || isset($_GET['ajax_sync']) || isset($_G
     } else {
         echo json_encode([
             'success' => false,
-            'error' => "Erro ao verificar cotas no Gateway Node: " . ($res['error'] ?? 'Falha de comunicação')
+            'error' => "Erro ao verificar cotas no Gateway Node: " . ($res['error'] ?? 'Falha de comunicação'),
+            'results' => $res['data']['results'] ?? []
         ]);
     }
     exit;
@@ -584,17 +586,18 @@ require_once __DIR__ . '/includes/header.php';
                 </div>
 
                 <p class="text-xs text-[var(--text-muted)] leading-relaxed">
-                    O catálogo da Google API lista cota teórica para todas as contas. Nossa verificação unificada faz probe real via Cloud Code para verificar a disponibilidade de Opus.
+                    A sincronização consulta as cotas informadas pelo Google, incluindo Opus quando disponível.
                 </p>
             </div>
         </div>
         <div class="flex items-center space-x-2 self-stretch lg:self-auto justify-end shrink-0">
-            <button type="button" onclick="verifyAllQuotas();" class="btn-verify-all-main w-full lg:w-auto px-5 py-3 rounded-2xl bg-gradient-to-r from-pink-600 via-purple-600 to-indigo-600 hover:from-pink-500 hover:to-indigo-500 text-white text-xs font-bold shadow-lg shadow-pink-600/30 transition flex items-center justify-center space-x-2.5 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed">
+            <button type="button" id="btnSyncAll" onclick="verifyAllQuotas();" class="w-full lg:w-auto px-5 py-3 rounded-2xl bg-gradient-to-r from-pink-600 via-purple-600 to-indigo-600 hover:from-pink-500 hover:to-indigo-500 text-white text-xs font-bold shadow-lg shadow-pink-600/30 transition flex items-center justify-center space-x-2.5 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed">
                 <i class="fa-solid fa-bolt text-sm"></i>
-                <span>Verificar Todas as Cotas</span>
+                <span id="syncAllText">Sincronizar todas as contas e cotas</span>
             </button>
         </div>
     </div>
+    <div id="bgSyncBadge" class="hidden" role="status" aria-live="polite"></div>
 
     <!-- PAINEL CONSOLIDADO: CAPACIDADE TOTAL DO POOL (SOMA DE TODAS AS CONTAS) -->
     <?php if (!empty($poolModelStats)): ?>
@@ -615,15 +618,6 @@ require_once __DIR__ . '/includes/header.php';
                     </div>
                 </div>
 
-                <div class="flex items-center space-x-2 self-start md:self-auto">
-                    <!-- Badge de Status em Segundo Plano -->
-                    <div id="bgSyncBadge" class="hidden items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold backdrop-blur-md transition-all duration-300"></div>
-
-                    <button type="button" id="btnSyncAll" onclick="verifyAllQuotas();" class="px-4 py-2.5 rounded-xl bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 text-xs font-bold border border-cyan-500/30 transition flex items-center space-x-2 shadow-lg shadow-cyan-500/10 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed">
-                        <i class="fa-solid fa-arrows-rotate text-[11px]" id="syncAllIcon"></i>
-                        <span id="syncAllText">Sincronizar Todas as Cotas</span>
-                    </button>
-                </div>
             </div>
 
             <!-- Cards Consolidado dos Modelos Principais do Pool -->
@@ -855,12 +849,6 @@ require_once __DIR__ . '/includes/header.php';
                                     <i class="fa-solid fa-server text-[11px] text-cyan-400"></i>
                                     <span>Colar Link VPS</span>
                                 </button>
-                            <?php else: ?>
-                                <!-- Botão Único: Verificar Cotas (Consolidado Google + Opus) -->
-                                <button type="button" onclick="event.stopPropagation(); verifyAccountQuotas(<?= $acc['id'] ?>, this);" title="Verificar cotas reais de todos os modelos e probe do Claude Opus para esta conta" class="btn-verify-single px-3.5 py-2 rounded-xl bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 text-xs font-bold border border-cyan-500/30 transition flex items-center space-x-1.5 shadow-md shadow-cyan-500/10 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed">
-                                    <i class="fa-solid fa-bolt text-[11px]"></i>
-                                    <span>Verificar Cotas</span>
-                                </button>
                             <?php endif; ?>
 
                             <!-- Alternar Status -->
@@ -914,9 +902,7 @@ require_once __DIR__ . '/includes/header.php';
                             <div class="p-6 rounded-2xl bg-gray-900/40 border border-gray-800 text-center space-y-3">
                                 <i class="fa-solid fa-circle-question text-3xl text-gray-600"></i>
                                 <div class="text-sm font-semibold text-gray-300">Nenhuma cota registrada para esta conta ainda.</div>
-                                <button type="button" onclick="verifyAccountQuotas(<?= $acc['id'] ?>, this);" class="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold transition shadow-md shadow-cyan-600/20 cursor-pointer">
-                                    <i class="fa-solid fa-bolt mr-1"></i> Consultar Cotas no Google Agora
-                                </button>
+                                <p class="text-xs text-gray-400">Use o botão de sincronização no topo da página.</p>
                             </div>
                         <?php else: ?>
                             <!-- Origem dos Dados e Status das Cotas -->
@@ -1299,7 +1285,7 @@ async function recheckBanned(accId, btnEl) {
 // SISTEMA UNIFICADO DE SINCRONIZAÇÃO E VERIFICAÇÃO DE COTAS
 let isVerifyingQuotas = false;
 
-// Função única para verificar todas as contas (Google API Quotas + Probe Real Opus)
+// Consulta as cotas de todas as contas, incluindo Opus quando informado pelo Google.
 async function verifyAllQuotas() {
     if (isVerifyingQuotas) return false;
     isVerifyingQuotas = true;
@@ -1318,27 +1304,24 @@ async function verifyAllQuotas() {
         b.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin text-sm"></i><span>Verificando Cotas & Opus...</span>';
     });
 
-    showBadgeStatus('<i class="fa-solid fa-circle-notch fa-spin text-[10px]"></i><span>Consultando Google API e testando Claude Opus em todas as contas...</span>', 'loading');
+    showBadgeStatus('<i class="fa-solid fa-circle-notch fa-spin text-[10px]"></i><span>Consultando as cotas de todas as contas...</span>', 'loading');
 
     try {
         const res = await fetch('accounts.php?ajax_verify_quotas=1', { cache: 'no-store' });
         const data = await res.json();
 
         if (data.success) {
-            const opusCount = data.opusAvailableCount || 0;
-            const total = data.totalChecked || 0;
-            const tkAvail = (data.opusTotalAvailableTokens || 0).toLocaleString('pt-BR');
-            const tkMax = (data.opusTotalMaxTokens || 0).toLocaleString('pt-BR');
-
-            const msg = `Sucesso! ${total} conta(s) sincronizadas (${opusCount} com Claude Opus ativo - ${tkAvail} de ${tkMax} tk livres no pool)`;
+            const total = (data.results || []).length;
+            const msg = `Sincronização concluída: ${total} conta(s).`;
             showBadgeStatus('<i class="fa-solid fa-circle-check text-[10px] text-emerald-400"></i><span>' + msg + '</span>', 'success');
 
             sessionStorage.setItem('last_pool_sync_ts', Date.now());
             setTimeout(() => window.location.reload(), 1300);
         } else {
-            showBadgeStatus('<i class="fa-solid fa-circle-exclamation text-[10px]"></i><span>' + (data.error || 'Falha na verificação de cotas') + '</span>', 'error');
+            showBadgeStatus('', 'error');
+            const details = (data.results || []).filter(item => item.success === false).map(item => `Conta #${item.id}: ${item.error}`).join(' ');
+            document.getElementById('bgSyncBadge').textContent = [data.error || 'Falha na verificação de cotas', details].filter(Boolean).join(' ');
             resetAllButtons();
-            hideBadgeStatus(6000);
         }
     } catch (err) {
         showBadgeStatus('<i class="fa-solid fa-circle-exclamation text-[10px]"></i><span>Erro de conexão com o servidor</span>', 'error');
@@ -1358,7 +1341,7 @@ function resetAllButtons() {
 
     if (btnSyncAll) btnSyncAll.disabled = false;
     if (syncAllIcon) syncAllIcon.className = 'fa-solid fa-arrows-rotate text-[11px]';
-    if (syncAllText) syncAllText.innerText = 'Sincronizar Todas as Cotas';
+    if (syncAllText) syncAllText.innerText = 'Sincronizar todas as contas e cotas';
 
     btnMainList.forEach(b => {
         b.disabled = false;
