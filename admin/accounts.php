@@ -742,7 +742,38 @@ require_once __DIR__ . '/includes/header.php';
                             </span>
                         </div>
 
-                        <p class="text-xs text-gray-400">As cotas consolidadas aparecem nos cartões acima.</p>
+                        <?php if (!$isBanned && $acc['is_active']): ?>
+                            <button type="button" onclick="verifyAccountQuotas(<?= (int)$acc['id'] ?>, this)" class="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold disabled:opacity-60">
+                                <i class="fa-solid fa-arrows-rotate mr-1"></i> Sincronizar esta conta
+                            </button>
+                        <?php endif; ?>
+                        <?php if (empty($modelsQuotas)): ?>
+                            <p class="text-xs text-gray-400">Nenhuma cota informada para esta conta.</p>
+                        <?php else: ?>
+                            <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
+                                <?php foreach ($modelsQuotas as $modelId => $modelInfo): ?>
+                                    <?php if (!is_array($modelInfo)) continue;
+                                        $quota = $modelInfo['quotaInfo'] ?? [];
+                                        $fraction = isset($quota['remainingFraction']) && is_numeric($quota['remainingFraction']) ? max(0, min(1, (float)$quota['remainingFraction'])) : null;
+                                        $amounts = array_values(array_filter($quota['buckets'] ?? [], fn($bucket) => isset($bucket['remainingAmount']) && preg_match('/^\d+$/', (string)$bucket['remainingAmount'])));
+                                    ?>
+                                    <div class="rounded-xl bg-gray-900/60 border border-gray-800 p-3 space-y-2">
+                                        <div class="flex items-start justify-between gap-3 text-xs">
+                                            <span class="font-bold text-gray-200 break-all"><?= htmlspecialchars((string)$modelId, ENT_QUOTES, 'UTF-8') ?></span>
+                                            <strong class="text-cyan-300 whitespace-nowrap"><?= $fraction === null ? '—' : round($fraction * 100) . '%' ?></strong>
+                                        </div>
+                                        <?php if (!$amounts): ?>
+                                            <p class="text-[11px] text-gray-400">Quantidade de tokens não informada pelo Google.</p>
+                                        <?php else: ?>
+                                            <?php foreach ($amounts as $bucket): ?>
+                                                <p class="text-[11px] text-gray-300">Restante: <strong class="text-emerald-300"><?= htmlspecialchars((string)$bucket['remainingAmount'], ENT_QUOTES, 'UTF-8') ?> <?= htmlspecialchars((string)($bucket['tokenType'] ?? 'unidade não informada'), ENT_QUOTES, 'UTF-8') ?></strong><?php if (!empty($bucket['resetTime'])): ?> · renovação: <?= htmlspecialchars((string)$bucket['resetTime'], ENT_QUOTES, 'UTF-8') ?><?php endif; ?></p>
+                                            <?php endforeach; ?>
+                                        <?php endif; ?>
+                                        <?php if (!empty($quota['resetTime'])): ?><p class="text-[10px] text-gray-400">Renovação: <?= htmlspecialchars((string)$quota['resetTime'], ENT_QUOTES, 'UTF-8') ?></p><?php endif; ?>
+                                    </div>
+                                <?php endforeach; ?>
+                            </div>
+                        <?php endif; ?>
                     </div>
                     </details>
                 </div>
@@ -1034,31 +1065,24 @@ async function verifyAccountQuotas(accId, btnEl) {
         btnEl.innerHTML = '<i class="fa-solid fa-spinner fa-spin text-[11px]"></i> <span>Verificando...</span>';
     }
 
-    showBadgeStatus('<i class="fa-solid fa-circle-notch fa-spin text-[10px]"></i><span>Verificando cotas e probe de Opus para a conta...</span>', 'loading');
+    showBadgeStatus('<i class="fa-solid fa-circle-notch fa-spin text-[10px]"></i><span>Sincronizando cotas da conta...</span>', 'loading');
 
     try {
         const res = await fetch(`accounts.php?ajax_verify_quotas=1&account_id=${accId}`, { cache: 'no-store' });
         const data = await res.json();
 
         if (data.success) {
-            const resItem = (data.results && data.results[0]) ? data.results[0] : null;
-            const hasOpus = resItem ? resItem.hasOpus : false;
-            const availTk = resItem ? (resItem.availableTokens || 0).toLocaleString('pt-BR') : '0';
 
             if (btnEl) {
                 btnEl.innerHTML = '<i class="fa-solid fa-check text-[11px] text-emerald-400"></i> <span class="text-emerald-300">Cotas Atualizadas!</span>';
             }
 
-            const statusMsg = hasOpus 
-                ? `Conta ${resItem?.email || ''}: Sincronizada com Claude Opus liberado (${availTk} tokens)!`
-                : `Conta ${resItem?.email || ''}: Sincronizada com sucesso!`;
-
-            showBadgeStatus('<i class="fa-solid fa-circle-check text-[10px] text-emerald-400"></i><span>' + statusMsg + '</span>', 'success');
+            showBadgeStatus('<i class="fa-solid fa-circle-check text-[10px] text-emerald-400"></i><span>Conta sincronizada com sucesso.</span>', 'success');
 
             sessionStorage.setItem('last_pool_sync_ts', Date.now());
             setTimeout(() => window.location.reload(), 1200);
         } else {
-            alert(data.error || 'Erro ao verificar cotas da conta.');
+            alert([data.error || 'Erro ao verificar cotas da conta.', data.results?.[0]?.error].filter(Boolean).join(' '));
             if (btnEl) {
                 btnEl.disabled = false;
                 btnEl.innerHTML = oldHtml;
