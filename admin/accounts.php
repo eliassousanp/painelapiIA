@@ -374,13 +374,6 @@ foreach ($accounts as $acc) {
 
         $fraction = (float)($mInfo['quotaInfo']['remainingFraction'] ?? 1.0);
 
-        // Se for Opus, só adiciona tokens disponíveis se a conta realmente tiver cota confirmada
-        if ($mKey === 'claude-opus-5.5' || $mKey === 'claude-opus-4-6-thinking' || stripos($mKey, 'opus') !== false) {
-            if (!$accOpusStat['has_quota']) {
-                $fraction = 0.0;
-            }
-        }
-
         $resetTime = $mInfo['quotaInfo']['resetTime'] ?? null;
         foreach (($mInfo['quotaInfo']['buckets'] ?? []) as $bucket) {
             if (isset($bucket['remainingAmount']) && preg_match('/^\d+$/', (string)$bucket['remainingAmount'])) {
@@ -542,198 +535,49 @@ require_once __DIR__ . '/includes/header.php';
         </div>
     </div>
 
-    <!-- BANNER DE DESTAQUE: STATUS REAL DE COTA E TOKENS DO CLAUDE OPUS 4.6 -->
-    <div class="glass-card rounded-3xl border border-pink-500/30 p-5 shadow-2xl flex flex-col lg:flex-row items-center justify-between gap-5" style="background: radial-gradient(circle at top left, rgba(236,72,153,0.12), transparent 70%), var(--bg-surface-elevated);">
-        <div class="flex items-start space-x-4">
-            <div class="w-12 h-12 rounded-2xl bg-gradient-to-tr from-pink-600 to-purple-600 text-white flex items-center justify-center text-xl shadow-lg shadow-pink-500/25 shrink-0 mt-0.5">
-                <i class="fa-solid fa-gem"></i>
+    <section id="poolConsolidatedCard" data-seconds-since-sync="<?= $secondsSinceLastSync ?>" data-active-accounts="<?= $activeAccounts ?>" class="glass-card rounded-3xl border border-[var(--border-color)] p-6 space-y-5" style="background: var(--bg-surface-elevated);">
+        <div class="flex flex-wrap items-center justify-between gap-4">
+            <div>
+                <h2 class="text-base font-extrabold text-[var(--text-heading)]">Cotas das contas</h2>
+                <p class="text-xs text-[var(--text-muted)] mt-1">Média do percentual informado pelo Google nas contas ativas, separada por versão.</p>
             </div>
-            <div class="space-y-2">
-                <div class="flex flex-wrap items-center gap-2">
-                    <h3 class="text-base font-extrabold text-[var(--text-heading)] flex items-center gap-2">
-                        <span>Claude Opus 4.6 (Thinking)</span>
-                        <span class="text-xs px-2.5 py-0.5 rounded-full bg-pink-500/15 text-pink-400 border border-pink-500/30 font-mono font-bold">Probe Real Ativo</span>
-                    </h3>
-                    <?php if ($opusActiveCount > 0): ?>
-                        <span class="px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[10px] font-bold">
-                            <i class="fa-solid fa-circle-check mr-1"></i><?= $opusActiveCount ?> de <?= $activeAccounts ?> CONTAS COM COTA ATIVA
-                        </span>
-                    <?php else: ?>
-                        <span class="px-2.5 py-0.5 rounded-full bg-rose-500/15 text-rose-400 border border-rose-500/30 text-[10px] font-bold">
-                            <i class="fa-solid fa-triangle-exclamation mr-1"></i>0 CONTAS COM COTA (<?= $opusNoQuotaCount ?> sem cota<?= $opusUnverifiedCount > 0 ? ", {$opusUnverifiedCount} pendentes" : "" ?>)
-                        </span>
-                    <?php endif; ?>
-                </div>
-
-                <!-- Métricas Claras de Tokens de Opus no Pool -->
-                <div class="flex flex-wrap items-center gap-2 pt-0.5 font-mono text-xs">
-                    <span class="px-3 py-1.5 rounded-xl border border-pink-500/30 text-pink-300 font-bold flex items-center gap-2 shadow-sm" style="background: rgba(236,72,153,0.08);">
-                        <i class="fa-solid fa-battery-half text-emerald-400 text-sm"></i>
-                        <span>Cota Opus no Pool:</span>
-                        <strong class="text-[var(--text-heading)] text-sm"><?= $opusActiveCount ?> contas com cota confirmada</strong>
-                    </span>
-                    <span class="px-2.5 py-1.5 rounded-xl border border-[var(--border-color)] text-emerald-400 flex items-center gap-1.5 text-[11px] font-semibold" style="background: var(--bg-surface);">
-                        <i class="fa-solid fa-circle-check text-emerald-400"></i> <?= $opusActiveCount ?> com cota
-                    </span>
-                    <span class="px-2.5 py-1.5 rounded-xl border border-[var(--border-color)] text-rose-400 flex items-center gap-1.5 text-[11px] font-semibold" style="background: var(--bg-surface);">
-                        <i class="fa-solid fa-circle-xmark text-rose-400"></i> <?= $opusNoQuotaCount ?> sem cota
-                    </span>
-                    <?php if ($opusUnverifiedCount > 0): ?>
-                        <span class="px-2.5 py-1.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-400 flex items-center gap-1.5 text-[11px] font-semibold">
-                            <i class="fa-solid fa-circle-question text-amber-400"></i> <?= $opusUnverifiedCount ?> não testadas
-                        </span>
-                    <?php endif; ?>
-                </div>
-
-                <p class="text-xs text-[var(--text-muted)] leading-relaxed">
-                    A sincronização consulta as cotas informadas pelo Google, incluindo Opus quando disponível.
-                </p>
-            </div>
-        </div>
-        <div class="flex items-center space-x-2 self-stretch lg:self-auto justify-end shrink-0">
-            <button type="button" id="btnSyncAll" onclick="verifyAllQuotas();" class="w-full lg:w-auto px-5 py-3 rounded-2xl bg-gradient-to-r from-pink-600 via-purple-600 to-indigo-600 hover:from-pink-500 hover:to-indigo-500 text-white text-xs font-bold shadow-lg shadow-pink-600/30 transition flex items-center justify-center space-x-2.5 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed">
-                <i class="fa-solid fa-bolt text-sm"></i>
-                <span id="syncAllText">Sincronizar todas as contas e cotas</span>
+            <button type="button" id="btnSyncAll" onclick="verifyAllQuotas();" class="px-4 py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold flex items-center gap-2 disabled:opacity-60">
+                <i class="fa-solid fa-arrows-rotate" id="syncAllIcon"></i><span id="syncAllText">Sincronizar todas as contas e cotas</span>
             </button>
         </div>
-    </div>
-    <div id="bgSyncBadge" class="hidden" role="status" aria-live="polite"></div>
-
-    <!-- PAINEL CONSOLIDADO: CAPACIDADE TOTAL DO POOL (SOMA DE TODAS AS CONTAS) -->
-    <?php if (!empty($poolModelStats)): ?>
-        <div id="poolConsolidatedCard" data-seconds-since-sync="<?= $secondsSinceLastSync ?>" data-active-accounts="<?= $activeAccounts ?>" class="glass-card rounded-3xl border border-[var(--border-color)] overflow-hidden shadow-2xl p-6 space-y-5" style="background: var(--bg-surface-elevated);">
-            <div class="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-[var(--border-color)] pb-4">
-                <div class="flex items-center space-x-3">
-                    <div class="w-10 h-10 rounded-2xl bg-gradient-to-tr from-cyan-500 to-blue-600 text-white flex items-center justify-center text-lg shadow-lg shadow-cyan-500/20">
-                        <i class="fa-solid fa-server"></i>
-                    </div>
-                    <div>
-                        <div class="flex items-center space-x-2.5">
-                            <h2 class="text-base font-extrabold text-[var(--text-heading)] tracking-wide">Capacidade Total Consolidada do Pool</h2>
-                            <span class="px-2.5 py-0.5 rounded-full bg-cyan-500/10 border border-cyan-500/20 text-cyan-400 text-[10px] font-bold">
-                                <?= $activeAccounts ?> CONTAS ATIVAS
-                            </span>
-                        </div>
-                        <p class="text-xs text-[var(--text-muted)] mt-0.5">Cotas informadas pelo Google e uso estimado registrado pelo gateway</p>
-                    </div>
-                </div>
-
-            </div>
-
-            <!-- Cards Consolidado dos Modelos Principais do Pool -->
-            <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <?php 
-                $featuredPoolKeys = [
-                    'gemini-3.8-flash-medium',
-                    'claude-sonnet-4-6',
-                    'claude-opus-5.5'
-                ];
-                foreach (array_keys($poolModelStats) as $discoveredKey) {
-                    if (preg_match('/gemini|claude.*(?:sonnet|opus)/i', $discoveredKey) && !in_array($discoveredKey, $featuredPoolKeys, true)) $featuredPoolKeys[]=$discoveredKey;
-                }
-
-                foreach ($featuredPoolKeys as $pKey): 
-                    $pStat = $poolModelStats[$pKey] ?? null;
-                    if (!$pStat) continue;
-
-                    $poolPct = $pStat['fractionCount'] ? round(100 * $pStat['fractionSum'] / $pStat['fractionCount']) : null;
-                    $poolBarCol = $poolPct > 50 ? 'bg-emerald-500' : ($poolPct > 20 ? 'bg-amber-500' : 'bg-red-500');
-                    $poolTextCol = $poolPct > 50 ? 'text-emerald-400' : ($poolPct > 20 ? 'text-amber-400' : 'text-red-400');
-
-                    $pResetLabel = 'Automático';
-                    if (!empty($pStat['nextResetTime'])) {
-                        $pResetTs = strtotime($pStat['nextResetTime']);
-                        $pDiffSec = $pResetTs - time();
-                        $pDateStr = date('d/m H:i', $pResetTs);
-                        if ($pDiffSec > 0) {
-                            $ph = floor($pDiffSec / 3600);
-                            $pm = floor(($pDiffSec % 3600) / 60);
-                            $pResetLabel = $ph > 0 ? "{$pDateStr} (em {$ph}h {$pm}m)" : "{$pDateStr} (em {$pm}m)";
-                        } else {
-                            $pResetLabel = "{$pDateStr} (Renovado)";
-                        }
-                    }
-                ?>
-                    <div class="p-4 rounded-2xl border border-[var(--border-color)] hover:border-cyan-500/40 transition space-y-3 shadow-lg" style="background: var(--bg-surface);">
-                        <div class="flex items-start justify-between">
-                            <div>
-                                <div class="text-xs font-bold text-[var(--text-heading)] leading-tight"><?= htmlspecialchars($pStat['displayName']) ?></div>
-                                <div class="text-[10px] text-[var(--text-muted)] font-mono mt-0.5 flex items-center gap-1.5">
-                                    <span><?= htmlspecialchars($pKey) ?></span>
-                                    <span>•</span>
-                                    <span class="text-cyan-400 font-bold"><?= $pStat['activeAccountsCount'] ?> contas</span>
+        <div id="bgSyncBadge" class="hidden" role="status" aria-live="polite"></div>
+        <?php
+        $quotaGroups = [
+            ['title' => 'Gemini 3.8', 'pattern' => '/gemini.*3[.\-]8/i', 'color' => 'text-cyan-400', 'bar' => 'bg-cyan-500', 'border' => 'border-cyan-500/30', 'icon' => 'fa-bolt'],
+            ['title' => 'Gemini 4', 'pattern' => '/gemini.*(?:^|[.\-])4(?:[.\-]|$)/i', 'color' => 'text-blue-400', 'bar' => 'bg-blue-500', 'border' => 'border-blue-500/30', 'icon' => 'fa-star'],
+            ['title' => 'Claude Sonnet', 'pattern' => '/sonnet/i', 'color' => 'text-violet-400', 'bar' => 'bg-violet-500', 'border' => 'border-violet-500/30', 'icon' => 'fa-brain'],
+            ['title' => 'Claude Opus', 'pattern' => '/opus/i', 'color' => 'text-pink-400', 'bar' => 'bg-pink-500', 'border' => 'border-pink-500/30', 'icon' => 'fa-gem'],
+        ];
+        ?>
+        <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+            <?php foreach ($quotaGroups as $group): ?>
+                <?php $versions = array_filter($poolModelStats, fn($stat, $key) => preg_match($group['pattern'], $key), ARRAY_FILTER_USE_BOTH); ?>
+                <article class="rounded-2xl border <?= $group['border'] ?> p-4 space-y-4" style="background: var(--bg-surface);">
+                    <h3 class="font-bold text-sm text-[var(--text-heading)] flex items-center gap-2"><i class="fa-solid <?= $group['icon'] ?> <?= $group['color'] ?>"></i><?= $group['title'] ?></h3>
+                    <?php if (!$versions): ?>
+                        <p class="text-xs text-[var(--text-muted)]">Cota não informada.</p>
+                    <?php else: ?>
+                        <?php foreach ($versions as $modelId => $stat): ?>
+                            <?php $percent = $stat['fractionCount'] ? round(100 * $stat['fractionSum'] / $stat['fractionCount']) : null; ?>
+                            <div class="space-y-1.5">
+                                <div class="flex items-start justify-between gap-2 text-xs">
+                                    <span class="text-[var(--text-heading)] break-all"><?= htmlspecialchars($modelId, ENT_QUOTES, 'UTF-8') ?></span>
+                                    <strong class="<?= $group['color'] ?> whitespace-nowrap"><?= $percent === null ? '—' : $percent . '%' ?></strong>
                                 </div>
+                                <div class="h-1.5 rounded-full overflow-hidden bg-gray-700" role="progressbar" aria-label="Cota <?= htmlspecialchars($modelId, ENT_QUOTES, 'UTF-8') ?>" aria-valuemin="0" aria-valuemax="100"<?= $percent === null ? '' : ' aria-valuenow="' . $percent . '"' ?>><div class="h-full <?= $group['bar'] ?>" style="width: <?= $percent ?? 0 ?>%"></div></div>
+                                <p class="text-[10px] text-[var(--text-muted)]"><?= $stat['fractionCount'] ?> conta(s) com percentual informado</p>
                             </div>
-                            <div class="text-right">
-                                <span class="text-sm font-black font-mono <?= $poolTextCol ?>"><?= $poolPct === null ? "—" : $poolPct . "%" ?></span>
-                                <div class="text-[9px] text-[var(--text-muted)] uppercase font-semibold">Média das cotas informadas</div>
-                            </div>
-                        </div>
-
-                        <div class="px-2.5 py-2 rounded-xl border border-[var(--border-color)] text-xs" style="background: var(--bg-surface-elevated);">
-                            <div class="text-[var(--text-muted)]">Tokens disponíveis estimados (<?= $pStat['estimatedCount'] ?> contas)</div>
-                            <strong class="text-emerald-400"><?= $pStat['estimatedCount'] ? number_format($pStat['estimatedAvailable'], 0, ',', '.') . ' / ' . number_format($pStat['estimatedCapacity'], 0, ',', '.') . ' tokens' : 'Indisponível' ?></strong>
-                            <div class="text-[10px] text-[var(--text-muted)]">Estimativa: percentual × limite do modelo; não é saldo confirmado pelo Google.</div>
-                        </div>
-                        <div class="px-2.5 py-2 rounded-xl border border-[var(--border-color)] text-xs" style="background: var(--bg-surface-elevated);">
-                            <div class="font-bold text-[var(--text-heading)]">Saldo disponível informado pelo Google</div>
-                            <?php if (!$pStat['quotaAmounts']): ?>
-                                <div class="text-[var(--text-muted)]">Quantidade de tokens não informada; somente o percentual está disponível.</div>
-                            <?php else: ?>
-                                <?php foreach ($pStat['quotaAmounts'] as $amount): ?>
-                                    <div class="text-[var(--text-muted)]"><?= htmlspecialchars($amount['account'], ENT_QUOTES, 'UTF-8') ?>: <strong class="text-emerald-400"><?= htmlspecialchars($amount['amount'], ENT_QUOTES, 'UTF-8') ?> <?= htmlspecialchars($amount['type'], ENT_QUOTES, 'UTF-8') ?></strong><?= $amount['reset'] ? ' · renovação: ' . htmlspecialchars($amount['reset'], ENT_QUOTES, 'UTF-8') : '' ?></div>
-                                <?php endforeach; ?>
-                            <?php endif; ?>
-                        </div>
-                        <div class="px-2.5 py-2 rounded-xl border border-[var(--border-color)] text-xs" style="background: var(--bg-surface-elevated);">
-                            <span class="text-[var(--text-muted)]">Uso estimado registrado pelo gateway neste modelo, desde a atualização:</span>
-                            <strong class="text-amber-300"><?= $actualUsageAvailable ? number_format($actualUsage[$pKey] ?? 0, 0, ',', '.') . ' tokens' : 'indisponível até a migração' ?></strong>
-                        </div>
-                        <!-- Barra de Progresso Consolidada do Pool -->
-                        <div class="w-full h-2 rounded-full border border-[var(--border-color)] overflow-hidden" style="background: var(--bg-surface-elevated);">
-                            <div class="h-full <?= $poolBarCol ?> transition-all duration-700" style="width: <?= $poolPct ?? 0 ?>%;"></div>
-                        </div>
-
-                        <div class="flex items-center justify-between text-[10px] text-[var(--text-muted)] pt-0.5 font-mono">
-                            <span class="flex items-center space-x-1" title="Capacidade máxima combinada de todas as contas para este modelo">
-                                <i class="fa-solid fa-layer-group text-[9px]"></i>
-                                <span><?= $pStat['fractionCount'] ?> contas com cota informada</span>
-                            </span>
-                            <span class="flex items-center gap-1.5">
-                                <span class="text-[9px] text-cyan-400" title="Horário de renovação de cota do Google"><i class="fa-solid fa-clock-rotate-left mr-0.5"></i> <?= $pResetLabel ?></span>
-                                <span class="px-2 py-0.5 rounded border border-[var(--border-color)] font-mono text-[9px]" style="background: var(--bg-surface-elevated); color: var(--text-heading);"><?= $pStat['provider'] ?></span>
-                            </span>
-                        </div>
-                    </div>
-                <?php endforeach; ?>
-            </div>
-
-            <!-- Gaveta com Todos os Modelos Consolidados do Pool -->
-            <details class="group mt-2">
-                <summary class="cursor-pointer text-xs text-cyan-400 hover:text-cyan-300 font-bold flex items-center space-x-1.5 select-none py-1.5 px-3 rounded-xl border border-[var(--border-color)] transition w-fit" style="background: var(--bg-surface);">
-                    <i class="fa-solid fa-layer-group text-[11px]"></i>
-                    <span>Ver todos os <?= count($poolModelStats) ?> modelos consolidados do pool</span>
-                    <i class="fa-solid fa-chevron-down text-[10px] group-open:rotate-180 transition-transform ml-1"></i>
-                </summary>
-                <div class="mt-3 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5 p-3 rounded-2xl border border-[var(--border-color)]" style="background: var(--bg-surface);">
-                    <?php foreach ($poolModelStats as $allPKey => $allPStat): 
-                        $allPct = $allPStat['fractionCount'] ? round(100 * $allPStat['fractionSum'] / $allPStat['fractionCount']) : null;
-                        $allCol = $allPct > 50 ? 'text-emerald-400' : ($allPct > 20 ? 'text-amber-400' : 'text-red-400');
-                    ?>
-                        <div class="p-2.5 rounded-xl border border-[var(--border-color)] text-xs flex items-center justify-between" style="background: var(--bg-surface-elevated);">
-                            <div class="truncate mr-2">
-                                <div class="font-medium text-[var(--text-heading)] truncate text-[11px]"><?= htmlspecialchars($allPStat['displayName']) ?></div>
-                                <div class="text-[9px] text-[var(--text-muted)] font-mono truncate">
-                                    Cota média informada pelas contas
-                                </div>
-                            </div>
-                            <span class="font-bold font-mono text-[11px] <?= $allCol ?> whitespace-nowrap"><?= $allPct === null ? "—" : $allPct . "%" ?></span>
-                        </div>
-                    <?php endforeach; ?>
-                </div>
-            </details>
+                        <?php endforeach; ?>
+                    <?php endif; ?>
+                </article>
+            <?php endforeach; ?>
         </div>
-    <?php endif; ?>
+    </section>
 
     <!-- Lista de Contas Individuais com Painel de Cotas por Modelo -->
     <div class="space-y-6">
@@ -898,176 +742,7 @@ require_once __DIR__ . '/includes/header.php';
                             </span>
                         </div>
 
-                        <?php if (empty($modelsQuotas)): ?>
-                            <div class="p-6 rounded-2xl bg-gray-900/40 border border-gray-800 text-center space-y-3">
-                                <i class="fa-solid fa-circle-question text-3xl text-gray-600"></i>
-                                <div class="text-sm font-semibold text-gray-300">Nenhuma cota registrada para esta conta ainda.</div>
-                                <p class="text-xs text-gray-400">Use o botão de sincronização no topo da página.</p>
-                            </div>
-                        <?php else: ?>
-                            <!-- Origem dos Dados e Status das Cotas -->
-                            <div class="flex flex-wrap items-center justify-between gap-2 p-3 rounded-2xl bg-cyan-950/20 border border-cyan-800/30 text-xs text-cyan-300">
-                                <div class="flex items-center space-x-2">
-                                    <i class="fa-solid fa-satellite-dish text-cyan-400"></i>
-                                    <span><strong>API Google CloudCode:</strong> Modelos ativos a partir da versão 3.8</span>
-                                </div>
-                                <span class="text-[11px] text-gray-400 font-mono">
-                                    <i class="fa-solid fa-layer-group mr-1 text-cyan-400"></i>Modelos ativos gerenciados
-                                </span>
-                            </div>
-
-                            <!-- Cards dos Modelos Principais (Apenas 3.8 em diante) -->
-                            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
-                                <?php 
-                                // Prioriza modelos chave ativos (apenas 3.8 em diante)
-                                $featuredKeys = [
-                                    'gemini-3.8-flash-medium',
-                                    'gemini-3.8-flash-high',
-                                    'claude-sonnet-4-6',
-                                    'claude-opus-5.5',
-                                    'gpt-oss-120b-medium'
-                                ];
-                                foreach (array_keys($modelsQuotas) as $discoveredKey) {
-                                    if (preg_match('/gemini|claude.*(?:sonnet|opus)/i', $discoveredKey) && !in_array($discoveredKey, $featuredKeys, true)) $featuredKeys[]=$discoveredKey;
-                                }
-
-                                foreach ($featuredKeys as $mKey): 
-                                    $mQuota = $modelsQuotas[$mKey] ?? null;
-                                    if (!$mQuota && !isset($modelsQuotas[$mKey])) continue;
-
-                                    $displayName = $mQuota['displayName'] ?? $mKey;
-                                    $providerRaw = $mQuota['modelProvider'] ?? $mQuota['apiProvider'] ?? 'Google';
-                                    $provider = stripos($providerRaw, 'anthropic') !== false ? 'Anthropic' : (stripos($providerRaw, 'openai') !== false ? 'OpenAI' : 'Google');
-                                    
-                                    $fraction = isset($mQuota['quotaInfo']['remainingFraction']) && is_numeric($mQuota['quotaInfo']['remainingFraction']) ? max(0, min(1, (float)$mQuota['quotaInfo']['remainingFraction'])) : null;
-                                    $resetTime = $mQuota['quotaInfo']['resetTime'] ?? null;
-                                    $quotaSource = $mQuota['quotaInfo']['quotaSource'] ?? null;
-                                    $quotaType = $mQuota['quotaInfo']['tokenType'] ?? null;
-                                    $quotaChecked = $mQuota['quotaInfo']['checkedAt'] ?? null;
-                                    $maxTokens = $mQuota['maxTokens'] ?? 1048576;
-
-                                    // Lógica especial de cota real para Claude Opus
-                                    $isOpus = ($mKey === 'claude-opus-5.5' || $mKey === 'claude-opus-4-6-thinking' || stripos($mKey, 'opus') !== false);
-                                    $opusNote = null;
-                                    if ($isOpus) {
-                                        $maxTokens = $accOpus['max_tokens'];
-                                        $availableTokens = $accOpus['available_tokens'];
-                                        $consumedTokens = $accOpus['consumed_tokens'];
-                                        $percentage = $accOpus['percentage'];
-
-                                        if (!$accOpus['has_quota']) {
-                                            $barCol = 'bg-red-500';
-                                            $textCol = 'text-red-400';
-                                            $opusNote = '<span class="px-2 py-0.5 rounded bg-red-500/20 text-red-300 font-bold text-[9px]">0 TOKENS (SEM COTA NO GOOGLE)</span>';
-                                        } else {
-                                            $barCol = 'bg-pink-500';
-                                            $textCol = 'text-pink-400';
-                                            $opusNote = '<span class="px-2 py-0.5 rounded bg-pink-500/20 text-pink-300 font-bold text-[9px]"><i class="fa-solid fa-gem mr-1"></i>COTA CONFIRMADA</span>';
-                                        }
-                                    } else {
-                                        $percentage = $fraction === null ? null : round($fraction * 100);
-                                        $barCol = $percentage > 50 ? 'bg-emerald-500' : ($percentage > 20 ? 'bg-amber-500' : 'bg-red-500');
-                                        $textCol = $percentage > 50 ? 'text-emerald-400' : ($percentage > 20 ? 'text-amber-400' : 'text-red-400');
-                                    }
-
-                                    // Cálculo de tempo até o reset
-                                    $resetLabel = 'Automático';
-                                    if ($resetTime) {
-                                        $resetTs = strtotime($resetTime);
-                                        $diffSec = $resetTs - time();
-                                        $dateStr = date('d/m H:i', $resetTs);
-                                        if ($diffSec > 0) {
-                                            $h = floor($diffSec / 3600);
-                                            $m = floor(($diffSec % 3600) / 60);
-                                            $resetLabel = $h > 0 ? "{$dateStr} (em {$h}h {$m}m)" : "{$dateStr} (em {$m}m)";
-                                        } else {
-                                            $resetLabel = "{$dateStr} (Renovado)";
-                                        }
-                                    }
-                                ?>
-                                    <div class="p-4 rounded-2xl bg-gray-900/80 border <?= $isOpus && !$accOpus['has_quota'] ? 'border-red-900/40' : ($isOpus && $accOpus['has_quota'] ? 'border-pink-500/40 shadow-lg shadow-pink-500/5' : 'border-gray-800/90') ?> hover:border-gray-700 transition space-y-2.5">
-                                        <div class="flex items-start justify-between">
-                                            <div>
-                                                <div class="text-xs font-bold text-white leading-tight flex items-center gap-1.5">
-                                                    <span><?= htmlspecialchars($displayName) ?></span>
-                                                    <?php if ($isOpus): ?>
-                                                        <i class="fa-solid fa-gem text-pink-400 text-[10px]"></i>
-                                                    <?php endif; ?>
-                                                </div>
-                                                <div class="text-[10px] text-gray-400 font-mono mt-0.5"><?= htmlspecialchars($mKey) ?></div>
-                                            </div>
-                                            <div class="text-right">
-                                                <span class="text-sm font-black font-mono <?= $textCol ?>"><?= $percentage === null ? '—' : $percentage . '%' ?></span>
-                                                <div class="text-[9px] text-gray-500 uppercase font-semibold">Cota Restante</div>
-                                            </div>
-                                        </div>
-
-                                        <?php if ($opusNote): ?>
-                                            <div class="pt-0.5"><?= $opusNote ?></div>
-                                        <?php endif; ?>
-                                        <?php if ($quotaSource === 'retrieveUserQuota'): ?>
-                                            <div class="text-[10px] text-cyan-300">Consulta Google<?= $quotaType ? ' · ' . htmlspecialchars($quotaType, ENT_QUOTES, 'UTF-8') : '' ?><?= $quotaChecked ? ' · ' . htmlspecialchars($quotaChecked, ENT_QUOTES, 'UTF-8') : '' ?></div>
-                                            <?php foreach (($mQuota['quotaInfo']['buckets'] ?? []) as $quotaBucket): ?>
-                                                <?php if (isset($quotaBucket['remainingAmount']) && preg_match('/^\d+$/', (string)$quotaBucket['remainingAmount'])): ?>
-                                                    <div class="text-[10px] text-gray-300">Quantidade restante informada: <?= htmlspecialchars((string)$quotaBucket['remainingAmount'], ENT_QUOTES, 'UTF-8') ?> <?= htmlspecialchars((string)($quotaBucket['tokenType'] ?? 'unidade não informada'), ENT_QUOTES, 'UTF-8') ?></div>
-                                                <?php endif; ?>
-                                            <?php endforeach; ?>
-                                        <?php endif; ?>
-                                        <?php if (stripos($mKey, 'gemini') !== false && !array_filter($mQuota['quotaInfo']['buckets'] ?? [], static function ($bucket) { return isset($bucket['remainingAmount']) && preg_match('/^\d+$/', (string)$bucket['remainingAmount']); })): ?>
-                                            <div class="text-[10px] text-gray-400">Quantidade de tokens disponível não informada pelo Google.</div>
-                                        <?php endif; ?>
-
-                                        <div class="bg-gray-950/70 px-2 py-1.5 rounded-xl border border-gray-800/80 text-xs" title="Estimativa do gateway para esta conta e modelo efetivamente atendido. Não é a cota em tokens do Google.">
-                                            <span class="text-gray-400">Uso estimado registrado desde a atualização:</span>
-                                            <span class="font-bold text-amber-300"><?= $actualUsageAvailable ? number_format($accountUsage[(int)$acc['id']][$mKey] ?? 0, 0, ',', '.') . ' tokens' : 'indisponível até a migração' ?></span>
-                                        </div>
-
-                                        <!-- Barra de Progresso Visual -->
-                                        <div class="w-full h-2 rounded-full bg-gray-950 border border-gray-800/80 overflow-hidden">
-                                            <div class="h-full <?= $barCol ?> transition-all duration-700" style="width: <?= $percentage ?? 0 ?>%;"></div>
-                                        </div>
-
-                                        <div class="flex items-center justify-between text-[10px] text-gray-400 pt-0.5">
-                                            <span class="flex items-center space-x-1" title="<?= $resetTime ? 'Reset exato informado pelo Google: ' . $resetTime : '' ?>">
-                                                <i class="fa-regular fa-clock text-[9px]"></i>
-                                                <span>Reset: <?= $resetLabel ?></span>
-                                            </span>
-                                            <span class="px-2 py-0.5 rounded bg-gray-800 text-gray-300 font-mono text-[9px]"><?= $provider ?></span>
-                                        </div>
-                                    </div>
-                                <?php endforeach; ?>
-                            </div>
-
-                            <!-- Gaveta Expansível com Todos os Modelos -->
-                            <details class="group mt-3">
-                                <summary class="cursor-pointer text-xs text-cyan-400 hover:text-cyan-300 font-bold flex items-center space-x-1.5 select-none py-1.5 px-3 rounded-xl bg-gray-900/40 hover:bg-gray-900/80 border border-gray-800 transition w-fit">
-                                    <i class="fa-solid fa-list text-[11px]"></i>
-                                    <span>Ver lista completa com todos os <?= count($modelsQuotas) ?> modelos retornados</span>
-                                    <i class="fa-solid fa-chevron-down text-[10px] group-open:rotate-180 transition-transform ml-1"></i>
-                                </summary>
-                                <div class="mt-3 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2.5 p-3 rounded-2xl bg-gray-950/60 border border-gray-800">
-                                    <?php foreach ($modelsQuotas as $modKey => $modDetails): 
-                                        // Pular modelos antigos abaixo de 3.8
-                                        if (preg_match('/(2\.5|3\.5|3\.6|3\.7)/i', $modKey)) continue;
-
-                                        $f = isset($modDetails['quotaInfo']['remainingFraction']) && is_numeric($modDetails['quotaInfo']['remainingFraction']) ? max(0, min(1, (float)$modDetails['quotaInfo']['remainingFraction'])) : null;
-                                        if (($modKey === 'claude-opus-5.5' || $modKey === 'claude-opus-4-6-thinking' || stripos($modKey, 'opus') !== false) && !$accOpus['has_quota']) {
-                                            $f = 0.0;
-                                        }
-                                        $p = $f === null ? null : round($f * 100);
-                                        $col = $p > 50 ? 'text-emerald-400' : ($p > 20 ? 'text-amber-400' : 'text-red-400');
-                                    ?>
-                                        <div class="p-2.5 rounded-xl bg-gray-900/50 border border-gray-800/60 text-xs flex items-center justify-between">
-                                            <div class="truncate mr-2">
-                                                <div class="font-medium text-white truncate text-[11px]"><?= htmlspecialchars($modDetails['displayName'] ?? $modKey) ?></div>
-                                                <div class="text-[9px] text-gray-500 font-mono truncate"><?= htmlspecialchars($modKey) ?></div>
-                                            </div>
-                                            <span class="font-bold font-mono text-[11px] <?= $col ?> whitespace-nowrap"><?= $p === null ? '—' : $p . '%' ?></span>
-                                        </div>
-                                    <?php endforeach; ?>
-                                </div>
-                            </details>
-                        <?php endif; ?>
+                        <p class="text-xs text-gray-400">As cotas consolidadas aparecem nos cartões acima.</p>
                     </div>
                     </details>
                 </div>
