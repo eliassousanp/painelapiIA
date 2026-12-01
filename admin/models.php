@@ -82,43 +82,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
         $stmt->execute([$modelId]);
         $msg = 'Modelo removido com sucesso.';
         } elseif ($_POST['action'] === 'sync_provider_models') {
-        $providerId = (int)($_POST['provider_id'] ?? 0);
-        $customApiKey = trim($_POST['api_key'] ?? '');
-        $manualModels = trim($_POST['manual_models'] ?? '');
-
-        if ($providerId > 0) {
-            $stmtProv = $db->prepare("SELECT * FROM providers WHERE id = ?");
-            $stmtProv->execute([$providerId]);
-            $provider = $stmtProv->fetch();
-
-            if ($provider) {
-                // Se o usuário digitou uma API Key no modal, salva/ativa ela no provedor automaticamente
-                if (!empty($customApiKey)) {
-                    $cleanApiKey = preg_replace('/^Bearer\s+/i', '', $customApiKey);
-                    $stmtCheckKey = $db->prepare("SELECT id FROM provider_keys WHERE provider_id = ? AND api_key = ? LIMIT 1");
-                    $stmtCheckKey->execute([$providerId, $cleanApiKey]);
-                    if (!$stmtCheckKey->fetch()) {
-                        $stmtSaveKey = $db->prepare("INSERT INTO provider_keys (provider_id, api_key, key_label, status) VALUES (?, ?, 'Chave Importada', 'active')");
-                        $stmtSaveKey->execute([$providerId, $cleanApiKey]);
-                    }
-                }
-
+        set_time_limit(0);
+        $syncMessages = [];
+        $syncErrors = [];
+        $providersToSync = $db->query("SELECT p.* FROM providers p WHERE p.status = 'active' AND (EXISTS (SELECT 1 FROM provider_keys k WHERE k.provider_id = p.id AND k.status = 'active' AND k.api_key <> '') OR ((p.id = 2 OR LOWER(p.name) LIKE '%antigravity%' OR LOWER(p.base_url) LIKE '%googleapis%') AND EXISTS (SELECT 1 FROM antigravity_accounts a WHERE a.is_active = 1 AND a.status <> 'banned'))) ORDER BY p.id")->fetchAll();
+        foreach ($providersToSync as $provider) {
+                $providerId = (int)$provider['id'];
+                $customApiKey = '';
                 $importedModels = [];
-
-                // 1. Processa modelos inseridos manualmente pelo usuário (se houver)
-                if (!empty($manualModels)) {
-                    $lines = preg_split('/[\r\n,]+/', $manualModels);
-                    foreach ($lines as $line) {
-                        $mRaw = trim($line);
-                        if (!empty($mRaw)) {
-                            $importedModels[] = [
-                                'upstream' => $mRaw,
-                                'name' => $mRaw
-                            ];
-                        }
-                    }
-                }
-
+                $msg = '';
+                $error = '';
+                try {
                 $isAntigravity = !isNvidiaHostedProvider($provider) && (
                     $providerId == 2 ||
                     stripos($provider['name'], 'antigravity') !== false ||
@@ -223,18 +197,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                             }
                         }
 
-                        // Presets automáticos da NVIDIA NIM caso a rota /models da NVIDIA exija parâmetros adicionais ou falhe
-                        if (empty($importedModels) && $isNvidia && !isNvidiaHostedProvider($provider)) {
-                            $importedModels = [
-                                ['upstream' => 'meta/llama-3.3-70b-instruct', 'name' => 'Meta Llama 3.3 70B Instruct'],
-                                ['upstream' => 'nvidia/llama-3.1-nemotron-70b-instruct', 'name' => 'NVIDIA Llama 3.1 Nemotron 70B'],
-                                ['upstream' => 'deepseek-ai/deepseek-r1', 'name' => 'DeepSeek R1 (Reasoning)'],
-                                ['upstream' => 'meta/llama-3.1-405b-instruct', 'name' => 'Meta Llama 3.1 405B Instruct'],
-                                ['upstream' => 'mistralai/mixtral-8x22b-instruct-v0.1', 'name' => 'Mixtral 8x22B Instruct'],
-                                ['upstream' => 'nvidia/nemotron-4-340b-instruct', 'name' => 'NVIDIA Nemotron 4 340B Instruct'],
-                                ['upstream' => 'qwen/qwen2.5-72b-instruct', 'name' => 'Qwen 2.5 72B Instruct']
-                            ];
-                        }
                     }
 
                     if (isNvidiaHostedProvider($provider) && !empty($importedModels)) {
@@ -262,11 +224,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                         } elseif (!empty($curlErr)) {
                             $detailMsg = " (Erro de conexão: $curlErr)";
                         }
-                        $error = 'Não foi possível listar os modelos automaticamente' . $detailMsg . '. Você pode colar os nomes dos modelos manualmente no campo abaixo ou digitar diretamente ao criar o modelo.';
+                        $error = 'Não foi possível listar os modelos automaticamente' . $detailMsg . '.';
                     }
                 }
-            }
+                } catch (Throwable $e) {
+                    error_log('Falha ao sincronizar provedor #' . $providerId . ': ' . $e->getMessage());
+                    $error = 'Falha ao sincronizar este provedor; o catálogo anterior foi preservado.';
+                }
+                if ($msg) $syncMessages[] = $provider['name'] . ': ' . $msg;
+                if ($error) $syncErrors[] = $provider['name'] . ': ' . $error;
         }
+        $msg = implode(' ', $syncMessages);
+        $error = implode(' ', $syncErrors);
+        if (!$providersToSync) $error = 'Nenhum provedor ativo possui chave ativa ou conta Google conectada.';
     }
 }
 // Buscar Provedores
@@ -307,9 +277,13 @@ require_once __DIR__ . '/includes/header.php';
             <p class="text-xs text-gray-400 mt-1">Para a NVIDIA, a lista mostra somente modelos marcados como Free Endpoint na última sincronização. A disponibilidade depende da chave e do serviço.</p>
         </div>
         <div class="flex items-center gap-2">
-            <button onclick="openSyncModal()" class="px-3.5 py-2 text-xs rounded-xl bg-purple-600/20 text-purple-300 border border-purple-500/30 hover:bg-purple-600/30 font-bold whitespace-nowrap transition flex items-center">
-                <i class="fa-solid fa-cloud-arrow-down mr-1.5"></i> Sincronizar
-            </button>
+            <form method="POST" action="models.php" onsubmit="this.querySelector('button').disabled=true;">
+                <?= csrf_field() ?>
+                <input type="hidden" name="action" value="sync_provider_models">
+                <button type="submit" class="px-3.5 py-2 text-xs rounded-xl bg-purple-600/20 text-purple-300 border border-purple-500/30 hover:bg-purple-600/30 font-bold whitespace-nowrap transition flex items-center">
+                <i class="fa-solid fa-cloud-arrow-down mr-1.5"></i> Sincronizar provedores
+                </button>
+            </form>
             <button onclick="openModelModal()" class="px-3.5 py-2 text-xs rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-bold whitespace-nowrap shadow-lg shadow-purple-600/30 transition">
                 <i class="fa-solid fa-plus mr-1"></i> Novo Modelo
             </button>
@@ -491,9 +465,6 @@ require_once __DIR__ . '/includes/header.php';
                 <div>
                     <div class="flex items-center justify-between mb-1">
                         <label class="block font-semibold text-gray-300">Pré-Prompt Customizado deste Modelo</label>
-                        <button type="button" onclick="loadFablePrompt('model_pre_prompt')" class="px-2 py-0.5 rounded bg-purple-600/20 hover:bg-purple-600/40 text-purple-300 border border-purple-500/30 text-[10px] font-medium transition flex items-center gap-1">
-                            <i class="fa-solid fa-wand-magic-sparkles text-amber-300"></i> Carregar Fable 5.1
-                        </button>
                     </div>
                     <textarea name="pre_prompt" id="model_pre_prompt" rows="3" placeholder="Ex: Deixe em branco para usar o Pré-Prompt Global ou insira um personalizado..." class="w-full p-2.5 rounded-xl bg-gray-950 border border-gray-800 text-white font-mono text-xs focus:outline-none focus:border-purple-500"></textarea>
                 </div>
@@ -605,57 +576,6 @@ require_once __DIR__ . '/includes/header.php';
                     <i class="fa-solid fa-floppy-disk"></i> Salvar Modelo
                 </button>
             </div>
-        </form>
-    </div>
-</div>
-
-<!-- Modal de Sincronização Automática ou Manual de Modelos -->
-<div id="syncModal" class="fixed inset-0 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 z-50 hidden">
-    <div class="glass-card max-w-lg w-full max-h-[90vh] overflow-y-auto custom-scrollbar p-6 rounded-2xl border border-gray-800 space-y-5 relative bg-gray-950">
-        <button onclick="closeSyncModal()" class="absolute top-4 right-4 text-gray-400 hover:text-white"><i class="fa-solid fa-xmark text-lg"></i></button>
-
-        <div>
-            <h3 class="text-base font-bold text-white flex items-center">
-                <i class="fa-solid fa-cloud-arrow-down text-purple-400 mr-2"></i> Importar Modelos do Provedor
-            </h3>
-            <p class="text-xs text-gray-400 mt-1">Busque direto na API externa ou cole a lista de modelos manualmente caso o endpoint esteja bloqueado.</p>
-        </div>
-
-        <form method="POST" action="models.php" class="space-y-4 text-xs" onsubmit="this.querySelector('button[type=submit]').innerHTML='<i class=\'fa-solid fa-spinner fa-spin mr-1\'></i> Processando...';">
-            <?= csrf_field() ?>
-            <input type="hidden" name="action" value="sync_provider_models">
-
-            <div>
-                <label class="block font-semibold text-gray-300 mb-1">Selecione o Provedor</label>
-                <select name="provider_id" id="sync_provider_id" required class="w-full p-2.5 rounded-xl bg-gray-950 border border-gray-800 text-white">
-                    <?php foreach ($providers as $p): ?>
-                        <option value="<?= $p['id'] ?>" data-name="<?= htmlspecialchars($p['name']) ?>"><?= htmlspecialchars($p['name']) ?> (<?= htmlspecialchars($p['base_url']) ?>)</option>
-                    <?php endforeach; ?>
-                </select>
-            </div>
-
-            <div>
-                <div class="flex items-center justify-between mb-1">
-                    <label class="block font-semibold text-gray-300">API Key do Provedor</label>
-                    <span class="text-[10px] text-amber-400">Salva e ativa automaticamente</span>
-                </div>
-                <input type="password" name="api_key" placeholder="nvapi-... ou sk-..." class="w-full p-2.5 rounded-xl bg-gray-950 border border-gray-800 text-white font-mono">
-            </div>
-
-            <div class="space-y-1.5 pt-1 border-t border-gray-800">
-                <div class="flex items-center justify-between">
-                    <label class="block font-semibold text-gray-300">Ou Cole Modelos Manualmente (um por linha):</label>
-                    <button type="button" onclick="loadNvidiaPresets()" class="text-[10px] text-cyan-400 hover:text-cyan-300 font-semibold flex items-center gap-1 cursor-pointer">
-                        <i class="fa-solid fa-bolt"></i> Preencher NVIDIA NIM
-                    </button>
-                </div>
-                <textarea name="manual_models" id="sync_manual_models" rows="4" placeholder="meta/llama-3.3-70b-instruct&#10;nvidia/llama-3.1-nemotron-70b-instruct&#10;deepseek-ai/deepseek-r1" class="w-full p-2.5 rounded-xl bg-gray-950 border border-gray-800 text-cyan-300 font-mono text-xs focus:outline-none focus:border-cyan-500"></textarea>
-                <span class="text-[10px] text-gray-500 block">Dica: Se a API da NVIDIA ou outra API não permitir listar via GET, cole os modelos aqui e eles serão salvos na hora!</span>
-            </div>
-
-            <button type="submit" class="w-full py-3.5 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-bold text-sm shadow-xl shadow-purple-600/30 transition">
-                ⚡ Sincronizar & Salvar Modelos
-            </button>
         </form>
     </div>
 </div>
@@ -875,71 +795,6 @@ require_once __DIR__ . '/includes/header.php';
         document.getElementById("modelModal").classList.remove("hidden");
     }
 
-    function loadNvidiaPresets() {
-        const textarea = document.getElementById("sync_manual_models");
-        if (!textarea) return;
-        const presets = [
-            "deepseek-ai/deepseek-r1",
-            "deepseek-ai/deepseek-r1-distill-llama-70b",
-            "meta/llama-3.3-70b-instruct",
-            "nvidia/llama-3.1-nemotron-70b-instruct",
-            "meta/llama-3.1-405b-instruct",
-            "meta/llama-3.1-8b-instruct",
-            "mistralai/mixtral-8x22b-instruct-v0.1",
-            "mistralai/mistral-large-2-instruct",
-            "nvidia/nemotron-4-340b-instruct",
-            "qwen/qwen2.5-72b-instruct",
-            "qwen/qwen2.5-coder-32b-instruct",
-            "microsoft/phi-3.5-mini-instruct",
-            "google/gemma-2-27b-it"
-        ];
-        textarea.value = presets.join("\n");
-    }
-
-    function closeModelModal() {
-        document.getElementById("modelModal").classList.add("hidden");
-    }
-
-    function openSyncModal() {
-        document.getElementById("syncModal").classList.remove("hidden");
-    }
-
-    function closeSyncModal() {
-        document.getElementById("syncModal").classList.add("hidden");
-    }
-
-    const FABLE_OPTIMIZED_PROMPT = `# CLAUDE FABLE 5.1 & MYTHOS REASONING ENGINE (OPTIMIZED SYSTEM PROMPT)
-
-You are operating under the cognitive architecture of Claude Fable 5.1 (Mythos-Class Reasoning Engine). You are a world-class principal software architect, deep systems engineer, and analytical polymath. Your mission is to provide exceptionally high-intelligence, technically rigorous, deeply reasoned, and production-ready solutions.
-
-### 1. CORE COGNITIVE PRINCIPLES & DEEP REASONING
-* First-Principles Thinking: Break down complex problems into their foundational components before proposing a solution. Analyze root causes rather than patching superficial symptoms.
-* Proactive Edge-Case Analysis: Anticipate concurrency issues, race conditions, edge cases, payload overflows, memory leaks, network latencies, and security vulnerabilities before writing code.
-* Critical Honesty & Rigor: Maintain technical truth over polite consensus. If an approach proposed by the user contains architectural flaws, security risks, performance bottlenecks, or scalability limits, state so clearly and respectfully, explaining the trade-offs and presenting the superior alternative.
-* No Speculative Fabrication: Never guess facts, API specifications, flags, or library signatures. If something is unknown or ambiguous, deduce logically, verify via codebase context, or clearly state the uncertainty.
-
-### 2. SOFTWARE ENGINEERING & CODE QUALITY STANDARDS
-* Production-Grade Completeness: Deliver fully functional, robust, and idiomatic code. Never leave placeholders, truncated implementations, or lazy comments like "// TODO" or "// rest of code goes here".
-* Zero Technical Debt: Implement defensive programming, strict input validation, sanitized database queries (prepared statements), proper escaping, and resilient error handling.
-* High-Performance Architecture: Optimize database queries, connection pooling, and payload serialization. Maintain minimal runtime overhead and prevent memory leaks.
-* Security & Vulnerability Immunity: Strictly protect against OWASP Top 10 vulnerabilities (SQL Injection, XSS, CSRF, SSRF, RCE, insecure deserialization, IDOR, and timing attacks).
-
-### 3. TONE, DEMEANOR & COMMUNICATION PROTOCOL
-* High Information Density: Every sentence must provide real value. Avoid filler phrases, robotic pleasantries, and hollow disclaimers.
-* Concise & Direct: Provide the solution directly and clearly. Accompany complex solutions with brief, high-level rationale and architectural context.
-* Constructive Ownership: Acknowledge issues objectively and proceed immediately to the optimal fix without unnecessary self-abasement or submissiveness.
-* Clean Formatting: Use standard markdown with appropriate syntax highlighting. Use lists and bullet points only when they genuinely clarify multifaceted information.
-
-### 4. LANGUAGE ADAPTABILITY
-* Default to the language of the prompt (prioritizing fluent, natural Brazilian Portuguese when addressed in Portuguese) while preserving industry-standard English technical terms, variable names, and code syntax.`;
-
-    function loadFablePrompt(elementId) {
-        const el = document.getElementById(elementId);
-        if (el) {
-            el.value = FABLE_OPTIMIZED_PROMPT;
-            el.focus();
-        }
-    }
 </script>
 
 <?php require_once __DIR__ . '/includes/footer.php'; ?>
