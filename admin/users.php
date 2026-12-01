@@ -45,10 +45,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
     } elseif ($_POST['action'] === 'update_user_balance') {
         $userId = (int)$_POST['user_id'];
         $addTokens = (int)$_POST['add_tokens'];
-        $status = $_POST['status'] ?? 'active';
-
-        $stmt = $db->prepare("UPDATE users SET balance_tokens = balance_tokens + ?, status = ? WHERE id = ?");
-        $stmt->execute([$addTokens, $status, $userId]);
+        $stmt = $db->prepare("UPDATE users SET balance_tokens = balance_tokens + ? WHERE id = ?");
+        $stmt->execute([$addTokens, $userId]);
         $msg = 'Saldo de tokens do usuário atualizado!';
     } elseif ($_POST['action'] === 'update_user_role') {
         $userId = (int)$_POST['user_id'];
@@ -58,12 +56,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
         $msg = 'Papel (Role) do usuário atualizado!';
     } elseif ($_POST['action'] === 'toggle_user_status') {
         $userId = (int)$_POST['user_id'];
-        $currentStatus = $_POST['current_status'] ?? 'active';
-        $newStatus = ($currentStatus === 'active') ? 'suspended' : 'active';
-
-        $stmt = $db->prepare("UPDATE users SET status = ? WHERE id = ?");
-        $stmt->execute([$newStatus, $userId]);
-        $msg = 'Status do usuário alterado com sucesso!';
+        $stmt = $db->prepare("UPDATE users SET status = IF(status = 'active', 'suspended', 'active') WHERE id = ? AND role <> 'admin'");
+        $stmt->execute([$userId]);
+        $msg = $stmt->rowCount() ? 'Status do usuário alterado com sucesso!' : '';
+        if (!$stmt->rowCount()) $error = 'Usuário não encontrado ou é administrador.';
+    } elseif ($_POST['action'] === 'delete_user') {
+        $stmt = $db->prepare("DELETE FROM users WHERE id = ? AND role <> 'admin'");
+        $stmt->execute([(int)($_POST['user_id'] ?? 0)]);
+        $msg = $stmt->rowCount() ? 'Usuário excluído com sucesso!' : '';
+        if (!$stmt->rowCount()) $error = 'Usuário não encontrado ou é administrador.';
     } elseif ($_POST['action'] === 'send_whatsapp_message') {
         require_once __DIR__ . '/../config/whatsapp.php';
         $phone = trim($_POST['phone'] ?? '');
@@ -111,6 +112,7 @@ require_once __DIR__ . '/includes/header.php';
                     <th class="py-3 px-4">Status</th>
                     <th class="py-3 px-4">Adicionar Saldo</th>
                     <th class="py-3 px-4">WhatsApp</th>
+                    <th class="py-3 px-4">Ações</th>
                 </tr>
             </thead>
             <tbody class="divide-y divide-gray-800/60 font-mono">
@@ -141,6 +143,7 @@ require_once __DIR__ . '/includes/header.php';
                         </td>
                         <td class="py-3.5 px-4 font-sans">
                             <form method="POST" action="users.php" class="inline">
+                                <?= csrf_field() ?>
                                 <input type="hidden" name="action" value="toggle_user_status">
                                 <input type="hidden" name="user_id" value="<?= $u['id'] ?>">
                                 <input type="hidden" name="current_status" value="<?= $u['status'] ?>">
@@ -157,6 +160,7 @@ require_once __DIR__ . '/includes/header.php';
                         </td>
                         <td class="py-3.5 px-4 font-sans">
                             <form method="POST" action="users.php" class="flex items-center space-x-2">
+                                <?= csrf_field() ?>
                                 <input type="hidden" name="action" value="update_user_balance">
                                 <input type="hidden" name="user_id" value="<?= $u['id'] ?>">
                                 <input type="number" name="add_tokens" placeholder="+ Tokens" required class="w-24 px-2.5 py-1.5 bg-gray-950 border border-gray-800 rounded-lg text-xs text-white focus:outline-none focus:border-indigo-500">
@@ -169,6 +173,16 @@ require_once __DIR__ . '/includes/header.php';
                             <button type="button" onclick="openSendWaModal('<?= htmlspecialchars($u['whatsapp']) ?>', '<?= htmlspecialchars(addslashes($u['name'])) ?>')" class="px-2.5 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 text-[11px] font-semibold transition flex items-center gap-1.5 whitespace-nowrap shadow-sm">
                                 <i class="fa-brands fa-whatsapp text-emerald-400"></i> Enviar Msg
                             </button>
+                        </td>
+                        <td class="py-3.5 px-4 font-sans">
+                            <?php if ($u['role'] !== 'admin'): ?>
+                            <form method="POST" action="users.php" onsubmit="return confirm('Excluir este usuário e seus dados? Esta ação não pode ser desfeita.')">
+                                <?= csrf_field() ?>
+                                <input type="hidden" name="action" value="delete_user">
+                                <input type="hidden" name="user_id" value="<?= (int)$u['id'] ?>">
+                                <button type="submit" class="px-2.5 py-1.5 rounded-lg bg-red-500/20 text-red-300 hover:bg-red-500/30">Excluir</button>
+                            </form>
+                            <?php endif; ?>
                         </td>
                     </tr>
                 <?php endforeach; ?>
@@ -203,6 +217,7 @@ require_once __DIR__ . '/includes/header.php';
         </div>
 
         <form method="POST" action="users.php" class="space-y-4 text-xs">
+            <?= csrf_field() ?>
             <input type="hidden" name="action" value="send_whatsapp_message">
             <input type="hidden" name="user_name" id="modal_wa_user_name">
 

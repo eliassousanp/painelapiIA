@@ -949,38 +949,23 @@ function openAiFinishReason(reason, hasToolCalls) {
 // -------------------------------------------------------------
 // CACHES EM MEMÓRIA DE ALTA PERFORMANCE (ZERO-LATENCY ACCELERATION)
 // -------------------------------------------------------------
-const apiKeyCache = new Map();
-const API_KEY_CACHE_TTL = 45000; // 45 segundos
-
 const modelConfigCache = new Map();
 const MODEL_CONFIG_CACHE_TTL = 30000; // 30 segundos
 
 // Limpeza periódica preventiva a cada 2 minutos
 setInterval(() => {
   const now = Date.now();
-  for (const [k, v] of apiKeyCache.entries()) {
-    if (v.expiresAt <= now) apiKeyCache.delete(k);
-  }
   for (const [k, v] of modelConfigCache.entries()) {
     if (v.expiresAt <= now) modelConfigCache.delete(k);
   }
 }, 120000);
 
-// Autenticação pura ultrarrápida com cache em memória
+// Consultar o estado atual da conta e da chave em cada autenticação.
 async function authenticateApiKey(apiKey) {
   if (!apiKey) throw new Error('API Key não fornecida.');
 
-  const now = Date.now();
-  const cached = apiKeyCache.get(apiKey);
-  if (cached && cached.expiresAt > now) {
-    if (cached.userKey.balance_tokens <= 0) {
-      throw new Error('Saldo de cotas/tokens esgotado. Recarregue no painel.');
-    }
-    return cached.userKey;
-  }
-
   const [keys] = await pool.query(`
-    SELECT k.id as key_id, k.tokens_used as key_tokens, u.id as user_id, u.role as user_role, u.balance_tokens, u.tokens_used as user_tokens, u.status as user_status, k.status as key_status
+    SELECT k.id as key_id, k.tokens_used as key_tokens, u.id as user_id, u.role as user_role, u.plan_type, u.balance_tokens, u.tokens_used as user_tokens, u.status as user_status, k.status as key_status
     FROM api_keys k
     JOIN users u ON k.user_id = u.id
     WHERE k.api_key = ?
@@ -992,14 +977,9 @@ async function authenticateApiKey(apiKey) {
 
   const userKey = keys[0];
 
-  if (userKey.balance_tokens <= 0) {
+  if (userKey.plan_type !== 'Pro Dev Ilimitado' && userKey.balance_tokens <= 0) {
     throw new Error('Saldo de cotas/tokens esgotado. Recarregue no painel.');
   }
-
-  apiKeyCache.set(apiKey, {
-    userKey,
-    expiresAt: now + API_KEY_CACHE_TTL
-  });
 
   return userKey;
 }
@@ -1284,22 +1264,12 @@ async function logUsage(userKey, model, promptTokens, completionTokens, accountI
     }
 
     await pool.query(`
-      UPDATE users SET balance_tokens = GREATEST(0, balance_tokens - ?), tokens_used = tokens_used + ? WHERE id = ?
+      UPDATE users SET balance_tokens = IF(plan_type = 'Pro Dev Ilimitado', balance_tokens, GREATEST(0, balance_tokens - ?)), tokens_used = tokens_used + ? WHERE id = ?
     `, [billedTokens, billedTokens, userKey.user_id]);
 
     await pool.query(`
       UPDATE api_keys SET tokens_used = tokens_used + ? WHERE id = ?
     `, [billedTokens, userKey.key_id]);
-
-    // Atualiza saldo em cache de alta velocidade para evitar queries repetitivas
-    for (const [key, val] of apiKeyCache.entries()) {
-      if (val.userKey.user_id === userKey.user_id) {
-        val.userKey.balance_tokens = Math.max(0, val.userKey.balance_tokens - billedTokens);
-        if (val.userKey.balance_tokens <= 0) {
-          apiKeyCache.delete(key);
-        }
-      }
-    }
 
     if (accountId) {
       await pool.query(`

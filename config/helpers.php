@@ -64,6 +64,15 @@ function requireLogin() {
         header('Location: ' . getAppBaseUrl() . '/login.php');
         exit;
     }
+    $stmt = getDB()->prepare("SELECT status, role FROM users WHERE id = ?");
+    $stmt->execute([$_SESSION['user_id']]);
+    $user = $stmt->fetch();
+    if (!$user || $user['status'] !== 'active') {
+        session_destroy();
+        header('Location: ' . getAppBaseUrl() . '/login.php');
+        exit;
+    }
+    $_SESSION['user_role'] = $user['role'];
 }
 
 function requireAdmin() {

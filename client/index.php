@@ -284,7 +284,7 @@ if (isset($_COOKIE['theme_scheme'])) {
                     </div>
                 </div>
                 <div class="text-2xl sm:text-3xl font-extrabold font-mono tracking-tight" style="color: var(--text-heading);">
-                    <?php echo number_format($user['balance_tokens'], 0, ',', '.'); ?>
+                    <?php echo $user['plan_type'] === 'Pro Dev Ilimitado' ? 'Ilimitado' : number_format($user['balance_tokens'], 0, ',', '.'); ?>
                 </div>
                 <div class="flex items-center justify-between mt-3 text-[11px]">
                     <span class="text-emerald-500 font-bold flex items-center">

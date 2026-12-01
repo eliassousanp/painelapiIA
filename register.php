@@ -37,7 +37,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             } else {
                 $requestedRole = (isset($_POST['role']) && $_POST['role'] === 'reseller') || (isset($_GET['role']) && $_GET['role'] === 'reseller') ? 'reseller' : 'user';
                 $planTitle = ($requestedRole === 'reseller') ? 'Revendedor BRLove' : 'Pro Dev Ilimitado';
-                $starterBalance = ($requestedRole === 'reseller') ? 0 : 5000000;
+                $starterBalance = 0;
                 
                 $hash = password_hash($password, PASSWORD_BCRYPT);
                 $stmt = $db->prepare("INSERT INTO users (name, whatsapp, email, password, password_hash, role, balance_tokens, plan_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");

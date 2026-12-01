@@ -128,23 +128,15 @@ class AntigravityAccountPool {
 
       // Extrair cota se houver quotas_json
       let remainingFraction = 1.0;
+      let hasExactModel = false;
       if (acc.quotas_json) {
         try {
           const q = typeof acc.quotas_json === 'string' ? JSON.parse(acc.quotas_json) : acc.quotas_json;
           if (q?.models) {
             const mKeyLower = (modelKey || '').toLowerCase();
-            let matchedModel = q.models[modelKey];
-            if (!matchedModel && mKeyLower) {
-              const foundKey = Object.keys(q.models).find(k => {
-                const kLower = k.toLowerCase();
-                return kLower === mKeyLower ||
-                  (mKeyLower.includes('opus') && kLower.includes('opus')) ||
-                  (mKeyLower.includes('sonnet') && kLower.includes('sonnet')) ||
-                  (mKeyLower.includes('claude') && kLower.includes('claude')) ||
-                  (mKeyLower.includes('gemini') && kLower.includes('gemini'));
-              });
-              if (foundKey) matchedModel = q.models[foundKey];
-            }
+            const foundKey = Object.keys(q.models).find(k => k.toLowerCase() === mKeyLower);
+            const matchedModel = foundKey ? q.models[foundKey] : null;
+            hasExactModel = Boolean(foundKey);
 
             if (matchedModel?.quotaInfo) {
               if (matchedModel.quotaInfo.remainingFraction !== undefined) {
@@ -167,6 +159,8 @@ class AntigravityAccountPool {
 
       // Cálculo de pontuação de carga (menor é melhor)
       let loadScore = (stat.activeRequests * 100) + (rpm * 10);
+      // Catálogos podem ser incompletos; priorize correspondências sem descartar desconhecidos.
+      if (!hasExactModel) loadScore += 1000;
       if (inCooldown) loadScore += 10000;
       if (remainingFraction <= 0.02) loadScore += 50000;
 
@@ -193,14 +187,15 @@ class AntigravityAccountPool {
    * Tenta adquirir um slot de execução respeitando RPM e concorrência máxima
    * Se todas as contas estiverem cheias no mesmo milissegundo, aguarda em micro-fila
    */
-  async acquireAccount(modelKey, maxWaitMs = 6000, abortSignal) {
+  async acquireAccount(modelKey, maxWaitMs = 6000, abortSignal, excluded = new Set()) {
     const startTime = Date.now();
     const limits = this.getModelLimits(modelKey);
 
     while (Date.now() - startTime < maxWaitMs) {
       if (abortSignal?.aborted) throw new Error('Espera por conta cancelada.');
       const accounts = await this.getAllActiveAccounts();
-      const ranked = this.rankAccounts(accounts, modelKey);
+      const ranked = this.rankAccounts(accounts.filter(acc => !excluded.has(acc.id)), modelKey);
+      if (!ranked.length) throw new Error(`Nenhuma outra conta disponível para ${modelKey}.`);
       if (ranked.length && ranked.every(item=>item.inCooldown || item.remainingFraction<=0.02)) {
         throw new Error(`Nenhuma conta com cota disponível para ${modelKey}.`);
       }
@@ -276,15 +271,14 @@ class AntigravityAccountPool {
     // Modelo reportado no erro pelo Google ou passado como parâmetro
     const actualModel = meta.model || modelKey || '';
 
-    const isPermissionDenied = status === 403 && (reason === 'PERMISSION_DENIED' || msg.includes('subscription') || msg.includes('permission_denied') || msg.includes('not authorized') || msg.includes('tier'));
-    const isTosViolation = !isPermissionDenied && (
+    const isTosViolation = (
       reason === 'TOS_VIOLATION' ||
       msg.includes('terms of service') ||
       msg.includes('tos_violation') ||
       msg.includes('account has been disabled') ||
-      msg.includes('suspended') ||
-      (status === 403 && !actualModel.includes('opus') && !actualModel.includes('claude'))
+      msg.includes('suspended')
     );
+    const isPermissionDenied = status === 403 && !isTosViolation;
 
     if (isPermissionDenied) {
       console.warn(`[Pool Manager] ⚠️ Conta #${accId} (${accountEmail || 'N/A'}) recebeu 403 PERMISSION_DENIED no modelo "${actualModel}" (sem assinatura Premium/Opus neste modelo, mas a conta NÃO está banida). Aplicando cooldown de 24h apenas para este modelo.`);
@@ -366,249 +360,58 @@ class AntigravityAccountPool {
    * Executa chamada com Fallback automático em caso de 429/503 ou 403
    */
   async executeWithFallback(targetEngine, contents, systemInstruction, rawModel, customConfig = null, options = {}) {
-    if (!options.strict && (targetEngine.includes('3.6') || targetEngine.includes('3.7'))) {
-      targetEngine = 'gemini-3.8-flash-medium';
-    }
-
     const accounts = await this.getAllActiveAccounts();
-    let lastError = null;
-
-    // Tenta até passar pelas contas disponíveis
+    const attempted = new Set();
+    let lastError;
     for (let attempt = 0; attempt < accounts.length; attempt++) {
-      let account = null;
+      let account;
       try {
-        account = await this.acquireAccount(targetEngine, 60000);
-        // Se estamos retentando em outra conta após falha da anterior, aguarda jitter humano (350-850ms)
-        // para não martelar a API do Google com múltiplas contas no mesmo milissegundo
-        if (attempt > 0) {
-          await new Promise(r => setTimeout(r, 350 + Math.floor(Math.random() * 500)));
-        }
-
-        let engineToUse = targetEngine;
-        let altOpus = null;
-        if (targetEngine.includes('opus')) {
-          const qStr = typeof account.quotas_json === 'string' ? account.quotas_json : JSON.stringify(account.quotas_json || {});
-          if (qStr.includes('claude-opus-5.5')) {
-            engineToUse = 'claude-opus-5.5';
-            altOpus = 'claude-opus-4-6-thinking';
-          } else if (qStr.includes('claude-opus-4-6-thinking')) {
-            engineToUse = 'claude-opus-4-6-thinking';
-            altOpus = 'claude-opus-5.5';
-          } else {
-            engineToUse = 'claude-opus-5.5';
-            altOpus = 'claude-opus-4-6-thinking';
-          }
-        }
-
-        let googleResp;
-        try {
-          googleResp = await generateContent(
-            account.access_token,
-            account.project_id || 'aicode-consumers',
-            engineToUse,
-            contents,
-            systemInstruction,
-            customConfig,
-            account.email || String(account.id)
-          );
-        } catch (callErr) {
-          const callMsg = (callErr.message || '').toLowerCase();
-          if (altOpus && (callErr.status === 404 || callMsg.includes('not found') || callMsg.includes('deprecated') || callMsg.includes('no longer available'))) {
-            console.warn(`[Pool Opus Auto-Switch] Conta #${account.id} falhou em "${engineToUse}". Tentando variante alternativa "${altOpus}"...`);
-            engineToUse = altOpus;
-            googleResp = await generateContent(
-              account.access_token,
-              account.project_id || 'aicode-consumers',
-              engineToUse,
-              contents,
-              systemInstruction,
-              customConfig,
-              account.email || String(account.id)
-            );
-          } else {
-            throw callErr;
-          }
-        }
-
-        this.releaseAccount(account.id);
-        return { googleResp, account, usedModel: engineToUse };
+        account = await this.acquireAccount(targetEngine, 60000, undefined, attempted);
+        attempted.add(account.id);
+        const googleResp = await generateContent(account.access_token, account.project_id || 'aicode-consumers', targetEngine, contents, systemInstruction, customConfig, account.email || String(account.id));
+        return { googleResp, account, usedModel: targetEngine };
       } catch (err) {
-        if (account) {
-          this.releaseAccount(account.id);
-          this.handleAccountError(account.id, err, targetEngine || rawModel, account.email);
-        }
+        if (!account) throw lastError || err;
         lastError = err;
+        await this.handleAccountError(account.id, err, targetEngine, account.email);
         const status = err.status || err.statusCode || 0;
         const msg = (err.message || '').toLowerCase();
-
-        // Se o modelo retornou 404 NOT FOUND ou aviso de modelo descontinuado/indisponível no Google Cloud Code
-        if (!options.strict && (status === 404 || msg.includes('not found') || msg.includes('deprecated') || msg.includes('no longer available') || msg.includes('not available')) && targetEngine !== 'gemini-3.8-flash-medium') {
-          console.warn(`[Pool Fallback] Modelo "${targetEngine}" indisponível/descontinuado no Google (${err.message}). Redirecionando com segurança...`);
-          if (targetEngine.includes('opus')) {
-            return await this.executeWithFallback('claude-sonnet-4-6', contents, systemInstruction, rawModel, customConfig);
-          }
-          return await this.executeWithFallback('gemini-3.8-flash-medium', contents, systemInstruction, rawModel, customConfig);
-        }
-
-        const isTOSor403 = status === 403 || msg.includes('terms of service') || msg.includes('tos_violation') || msg.includes('permission_denied');
-        const isRateLimitOrTimeout = status === 429 || status === 503 || msg.includes('quota') || msg.includes('rate') || msg.includes('resource_exhausted') || msg.includes('timeout') || msg.includes('econnreset') || msg.includes('socket hang up');
-
-        // Se for 403/TOS_VIOLATION ou 429/503, rate limit ou timeout temporário, tenta a próxima conta imediatamente sem quebrar a requisição
-        if (options.strict && account && [401,402,404].includes(status)) this.getAccountStats(account.id).modelCooldowns.set(targetEngine,Date.now()+60000);
-        if (isTOSor403 || isRateLimitOrTimeout || (options.strict && [401,402,404].includes(status))) {
-          console.warn(`[Pool Fallback] Tentativa ${attempt + 1} falhou na conta #${account?.id} (${account?.email || 'N/A'}) [${status}]: ${err.message}. Tentando próxima conta livre...`);
-          continue;
-        }
-
-        // Se for outro erro (ex: validação de payload), propaga
-        throw err;
+        if (status === 404) this.getAccountStats(account.id).modelCooldowns.set(targetEngine, Date.now() + 300000);
+        if (![401, 402, 403, 404, 429, 503].includes(status) && !/quota|rate|resource_exhausted|timeout|econnreset|socket hang up|not found|not available|deprecated|permission_denied|tos_violation/.test(msg)) throw err;
+      } finally {
+        if (account) this.releaseAccount(account.id);
       }
     }
-
-    if (options.strict) throw lastError || new Error('Nenhuma conta disponível para o modelo configurado.');
-    // Fallback Inteligente entre Modelos em Cascata: Se o modelo solicitado estiver com cota esgotada no pool
-    if (targetEngine.includes('opus')) {
-      try {
-        console.warn(`[Model Auto-Fallback] Cota de "${targetEngine}" esgotada no pool. Tentando "claude-sonnet-4-6"...`);
-        return await this.executeWithFallback('claude-sonnet-4-6', contents, systemInstruction, rawModel, customConfig);
-      } catch (e1) {
-        console.warn(`[Model Auto-Fallback] Claude Sonnet indisponível (${e1.message}). Redirecionando com segurança para "gemini-3.8-flash-medium"...`);
-        return await this.executeWithFallback('gemini-3.8-flash-medium', contents, systemInstruction, rawModel, customConfig);
-      }
-    } else if (targetEngine.includes('sonnet') || targetEngine.includes('claude')) {
-      console.warn(`[Model Auto-Fallback] Cota de "${targetEngine}" esgotada no pool. Redirecionando com segurança para "gemini-3.8-flash-medium"...`);
-      return await this.executeWithFallback('gemini-3.8-flash-medium', contents, systemInstruction, rawModel, customConfig);
-    } else if (targetEngine !== 'gemini-3.8-flash-medium') {
-      console.warn(`[Model Auto-Fallback] Cota de "${targetEngine}" esgotada no pool. Redirecionando para "gemini-3.8-flash-medium"...`);
-      return await this.executeWithFallback('gemini-3.8-flash-medium', contents, systemInstruction, rawModel, customConfig);
-    }
-
-    throw lastError || new Error('Todas as contas do pool estão ocupadas ou com limite de taxa no momento. Tente novamente em instantes.');
+    throw lastError || new Error(`Nenhuma conta disponível para o modelo ${targetEngine}.`);
   }
 
-  /**
-   * Executa chamada via Streaming com Fallback inteligente
-   */
   async executeWithFallbackStream(targetEngine, contents, systemInstruction, requestedModel, customConfig, onChunk, abortSignal, accountWaitMs = 60000, options = {}) {
-    if (!options.strict && (targetEngine.includes('3.6') || targetEngine.includes('3.7'))) {
-      targetEngine = 'gemini-3.8-flash-medium';
-    }
-
     const accounts = await this.getAllActiveAccounts();
-    let lastError = null;
-
+    const attempted = new Set();
+    let lastError;
     for (let attempt = 0; attempt < accounts.length; attempt++) {
-      let account = null;
+      let account;
       let emitted = false;
       try {
-        account = await this.acquireAccount(targetEngine, accountWaitMs, abortSignal);
-        if (attempt > 0) {
-          await new Promise(r => setTimeout(r, 350 + Math.floor(Math.random() * 500)));
-        }
-
-        let engineToUse = targetEngine;
-        let altOpus = null;
-        if (targetEngine.includes('opus')) {
-          const qStr = typeof account.quotas_json === 'string' ? account.quotas_json : JSON.stringify(account.quotas_json || {});
-          if (qStr.includes('claude-opus-5.5')) {
-            engineToUse = 'claude-opus-5.5';
-            altOpus = 'claude-opus-4-6-thinking';
-          } else if (qStr.includes('claude-opus-4-6-thinking')) {
-            engineToUse = 'claude-opus-4-6-thinking';
-            altOpus = 'claude-opus-5.5';
-          } else {
-            engineToUse = 'claude-opus-5.5';
-            altOpus = 'claude-opus-4-6-thinking';
-          }
-        }
-
-        let streamRes;
-        try {
-          streamRes = await streamGenerateContent(
-            account.access_token,
-            account.project_id || 'aicode-consumers',
-            engineToUse,
-            contents,
-            systemInstruction,
-            customConfig,
-            (...args)=>{if(args[0])emitted=true;onChunk?.(...args);},
-            abortSignal,
-            account.email || String(account.id)
-          );
-        } catch (streamErr) {
-          const streamMsg = (streamErr.message || '').toLowerCase();
-          if (!emitted && altOpus && (streamErr.status === 404 || streamMsg.includes('not found') || streamMsg.includes('deprecated') || streamMsg.includes('no longer available'))) {
-            console.warn(`[Pool Stream Opus Auto-Switch] Conta #${account.id} falhou em "${engineToUse}". Tentando variante alternativa "${altOpus}"...`);
-            engineToUse = altOpus;
-            streamRes = await streamGenerateContent(
-              account.access_token,
-              account.project_id || 'aicode-consumers',
-              engineToUse,
-              contents,
-              systemInstruction,
-              customConfig,
-              (...args)=>{if(args[0])emitted=true;onChunk?.(...args);},
-              abortSignal,
-              account.email || String(account.id)
-            );
-          } else {
-            throw streamErr;
-          }
-        }
-
-        this.releaseAccount(account.id);
-        return { googleResp: streamRes, account, usedModel: engineToUse };
+        account = await this.acquireAccount(targetEngine, accountWaitMs, abortSignal, attempted);
+        attempted.add(account.id);
+        const googleResp = await streamGenerateContent(account.access_token, account.project_id || 'aicode-consumers', targetEngine, contents, systemInstruction, customConfig, (...args) => { if (args[0]) emitted = true; onChunk?.(...args); }, abortSignal, account.email || String(account.id));
+        return { googleResp, account, usedModel: targetEngine };
       } catch (err) {
-        if (account) {
-          this.releaseAccount(account.id);
-          this.handleAccountError(account.id, err, targetEngine || requestedModel, account.email);
-        }
+        if (!account) throw lastError || err;
         lastError = err;
-        if(options.strict && emitted) {err.partialOutput=true;throw err;}
+        await this.handleAccountError(account.id, err, targetEngine, account.email);
+        if (emitted) { err.partialOutput = true; throw err; }
+        if (abortSignal?.aborted) throw err;
         const status = err.status || err.statusCode || 0;
         const msg = (err.message || '').toLowerCase();
-
-        // Se o modelo retornou 404 NOT FOUND ou aviso de modelo descontinuado/indisponível durante streaming
-        if (!options.strict && (status === 404 || msg.includes('not found') || msg.includes('deprecated') || msg.includes('no longer available') || msg.includes('not available')) && targetEngine !== 'gemini-3.8-flash-medium') {
-          console.warn(`[Pool Stream Fallback] Modelo "${targetEngine}" indisponível/descontinuado no Google (${err.message}). Redirecionando streaming com segurança...`);
-          if (targetEngine.includes('opus')) {
-            return await this.executeWithFallbackStream('claude-sonnet-4-6', contents, systemInstruction, requestedModel, customConfig, onChunk, abortSignal, accountWaitMs);
-          }
-          return await this.executeWithFallbackStream('gemini-3.8-flash-medium', contents, systemInstruction, requestedModel, customConfig, onChunk, abortSignal, accountWaitMs);
-        }
-
-        const isTOSor403 = status === 403 || msg.includes('terms of service') || msg.includes('tos_violation') || msg.includes('permission_denied');
-        const isRateLimitOrTimeout = status === 429 || status === 503 || msg.includes('quota') || msg.includes('rate') || msg.includes('resource_exhausted') || msg.includes('timeout') || msg.includes('econnreset') || msg.includes('socket hang up');
-
-        if (options.strict && account && [401,402,404].includes(status)) this.getAccountStats(account.id).modelCooldowns.set(targetEngine,Date.now()+60000);
-        if (isTOSor403 || isRateLimitOrTimeout || (options.strict && [401,402,404].includes(status))) {
-          console.warn(`[Pool Stream Fallback] Tentativa ${attempt + 1} falhou na conta #${account?.id} (${account?.email || 'N/A'}) [${status}]: ${err.message}. Tentando próxima conta livre...`);
-          continue;
-        }
-
-        throw err;
+        if (status === 404) this.getAccountStats(account.id).modelCooldowns.set(targetEngine, Date.now() + 300000);
+        if (![401, 402, 403, 404, 429, 503].includes(status) && !/quota|rate|resource_exhausted|timeout|econnreset|socket hang up|not found|not available|deprecated|permission_denied|tos_violation/.test(msg)) throw err;
+      } finally {
+        if (account) this.releaseAccount(account.id);
       }
     }
-
-    if (options.strict) throw lastError || new Error('Nenhuma conta disponível para o modelo configurado.');
-    // Fallback Inteligente entre Modelos no Streaming em Cascata
-    if (targetEngine.includes('opus')) {
-      try {
-        console.warn(`[Model Stream Auto-Fallback] Cota de "${targetEngine}" esgotada no streaming. Tentando "claude-sonnet-4-6"...`);
-        return await this.executeWithFallbackStream('claude-sonnet-4-6', contents, systemInstruction, requestedModel, customConfig, onChunk, abortSignal, accountWaitMs);
-      } catch (e1) {
-        console.warn(`[Model Stream Auto-Fallback] Claude Sonnet indisponível (${e1.message}). Redirecionando streaming para "gemini-3.8-flash-medium"...`);
-        return await this.executeWithFallbackStream('gemini-3.8-flash-medium', contents, systemInstruction, requestedModel, customConfig, onChunk, abortSignal, accountWaitMs);
-      }
-    } else if (targetEngine.includes('sonnet') || targetEngine.includes('claude')) {
-      console.warn(`[Model Stream Auto-Fallback] Cota de "${targetEngine}" esgotada no streaming. Redirecionando para "gemini-3.8-flash-medium"...`);
-      return await this.executeWithFallbackStream('gemini-3.8-flash-medium', contents, systemInstruction, requestedModel, customConfig, onChunk, abortSignal, accountWaitMs);
-    } else if (targetEngine !== 'gemini-3.8-flash-medium') {
-      console.warn(`[Model Stream Auto-Fallback] Cota de "${targetEngine}" esgotada no streaming. Redirecionando para "gemini-3.8-flash-medium"...`);
-      return await this.executeWithFallbackStream('gemini-3.8-flash-medium', contents, systemInstruction, requestedModel, customConfig, onChunk, abortSignal, accountWaitMs);
-    }
-
-    throw lastError || new Error('Todas as contas do pool estão com limite de taxa no momento.');
+    throw lastError || new Error(`Nenhuma conta disponível para o modelo ${targetEngine}.`);
   }
 
   /**
