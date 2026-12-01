@@ -2,13 +2,16 @@
 require_once __DIR__ . '/config/helpers.php';
 
 $error = '';
+$registrationEnabled = getSetting('registration_enabled', '1') === '1';
 
 if (isLoggedIn()) {
     header('Location: ' . getAppBaseUrl() . '/client/index.php');
     exit;
 }
 
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+if (!$registrationEnabled) {
+    $error = 'Novos cadastros estão desativados no momento.';
+} elseif ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!validate_csrf()) {
         $error = 'Sessão expirada ou token de segurança inválido. Recarregue a página.';
     } else {
@@ -119,7 +122,7 @@ if (isset($_COOKIE['theme_scheme'])) {
                 </span>
             </a>
             <h1 class="text-xl font-bold tracking-tight" style="color: var(--text-heading);">Criar Nova Conta</h1>
-            <p class="text-xs font-medium mt-1.5" style="color: var(--text-muted);">Comece agora e receba sua API Key imediatamente</p>
+            <?php if ($registrationEnabled): ?><p class="text-xs font-medium mt-1.5" style="color: var(--text-muted);">Comece agora e receba sua API Key imediatamente</p><?php endif; ?>
         </div>
 
         <?php if ($error): ?>
@@ -129,6 +132,7 @@ if (isset($_COOKIE['theme_scheme'])) {
             </div>
         <?php endif; ?>
 
+        <?php if ($registrationEnabled): ?>
         <form method="POST" action="register.php" class="space-y-4">
             <?= csrf_field() ?>
             <div>
@@ -176,6 +180,7 @@ if (isset($_COOKIE['theme_scheme'])) {
                 <i class="fa-solid fa-bolt text-xs"></i>
             </button>
         </form>
+        <?php endif; ?>
 
         <div class="mt-7 text-center text-xs border-t pt-5" style="border-color: var(--border-color); color: var(--text-muted);">
             Já possui cadastro? <a href="login.php" class="font-bold hover:underline" style="color: var(--accent-primary);">Fazer login</a>

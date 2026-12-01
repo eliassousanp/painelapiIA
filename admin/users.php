@@ -11,6 +11,10 @@ $error = '';
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
     if (!validate_csrf()) {
         $error = 'Sessão expirada ou token de segurança CSRF inválido. Recarregue a página.';
+    } elseif ($_POST['action'] === 'set_registration') {
+        $enabled = ($_POST['enabled'] ?? '') === '1';
+        setSetting('registration_enabled', $enabled ? '1' : '0');
+        $msg = $enabled ? 'Novos cadastros públicos ativados.' : 'Novos cadastros públicos desativados.';
     } elseif ($_POST['action'] === 'create_user') {
         $name = trim($_POST['name'] ?? '');
         $whatsapp = trim($_POST['whatsapp'] ?? '');
@@ -87,9 +91,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
 // Buscar Usuários
 $stmtUsers = $db->query("SELECT * FROM users ORDER BY id DESC");
 $users = $stmtUsers->fetchAll();
+$registrationEnabled = getSetting('registration_enabled', '1') === '1';
 
 require_once __DIR__ . '/includes/header.php';
 ?>
+
+<div class="glass-card p-6 rounded-3xl border border-gray-800 flex flex-wrap items-center justify-between gap-4">
+    <div>
+        <h3 class="text-base font-bold text-white">Cadastro público: <?= $registrationEnabled ? 'ativado' : 'desativado' ?></h3>
+        <p class="text-xs text-gray-400 mt-1">Controla a criação de contas pela página pública de cadastro.</p>
+    </div>
+    <form method="POST" action="users.php">
+        <?= csrf_field() ?>
+        <input type="hidden" name="action" value="set_registration">
+        <input type="hidden" name="enabled" value="<?= $registrationEnabled ? '0' : '1' ?>">
+        <button type="submit" class="px-4 py-2 rounded-xl font-bold text-xs <?= $registrationEnabled ? 'bg-red-600 hover:bg-red-500' : 'bg-emerald-600 hover:bg-emerald-500' ?> text-white">
+            <?= $registrationEnabled ? 'Desativar novos cadastros' : 'Ativar novos cadastros' ?>
+        </button>
+    </form>
+</div>
 
 <div class="glass-card p-6 rounded-3xl border border-gray-800 space-y-4">
     <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
