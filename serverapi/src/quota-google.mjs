@@ -3,6 +3,7 @@ export function mergeGoogleQuotaBuckets(catalog, response, now = new Date().toIS
   if (!response || !Array.isArray(response.buckets)) throw new Error('Resposta de cotas do Google inválida.');
   const result=structuredClone(catalog && typeof catalog==='object' ? catalog : {});
   if (!result.models || typeof result.models!=='object' || Array.isArray(result.models)) result.models={};
+  result.quotaModelIds = [...new Set(response.buckets.filter(b => typeof b?.modelId === 'string' && b.modelId.trim()).map(b => b.modelId.trim()))];
   const byModel=new Map();
   for(const bucket of response.buckets) {
     if(!bucket || typeof bucket.modelId!=='string' || !bucket.modelId.trim())continue;

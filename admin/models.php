@@ -14,10 +14,11 @@ function getAntigravityCatalog(PDO $db): array {
     $rows = $db->query("SELECT quotas_json FROM antigravity_accounts WHERE is_active = 1 AND status <> 'banned' AND quotas_json IS NOT NULL");
     foreach ($rows as $row) {
         $catalog = json_decode($row['quotas_json'], true);
-        if (!is_array($catalog) || !is_array($catalog['catalogModelIds'] ?? null)) continue;
-        foreach ($catalog['catalogModelIds'] as $id) {
-            if (!is_string($id) || $id === '' || !isset($catalog['models'][$id])) continue;
-            $info = $catalog['models'][$id];
+        if (!is_array($catalog)) continue;
+        $ids = array_merge(is_array($catalog['catalogModelIds'] ?? null) ? $catalog['catalogModelIds'] : [], is_array($catalog['quotaModelIds'] ?? null) ? $catalog['quotaModelIds'] : []);
+        foreach ($ids as $id) {
+            if (!is_string($id) || $id === '') continue;
+            $info = $catalog['models'][$id] ?? [];
             $models[$id] = ['upstream_model' => $id, 'name' => is_array($info) ? ($info['displayName'] ?? $id) : $id];
         }
     }
