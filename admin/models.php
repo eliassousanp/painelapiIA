@@ -416,7 +416,7 @@ require_once __DIR__ . '/includes/header.php';
                 </h3>
                 <p class="text-[11px] text-gray-400">Configure os parâmetros, provedor e disponibilidade do modelo</p>
             </div>
-            <button type="button" onclick="closeModelModal()" class="w-8 h-8 rounded-lg bg-gray-800/60 hover:bg-gray-700 text-gray-400 hover:text-white flex items-center justify-center transition">
+            <button type="button" onclick="closeModelModal()" aria-label="Fechar edição de modelo" class="w-8 h-8 rounded-lg bg-gray-800/60 hover:bg-gray-700 text-gray-400 hover:text-white flex items-center justify-center transition">
                 <i class="fa-solid fa-xmark text-sm"></i>
             </button>
         </div>
@@ -706,6 +706,10 @@ require_once __DIR__ . '/includes/header.php';
         } else {
             container.classList.add("hidden");
         }
+    }
+
+    function closeModelModal() {
+        document.getElementById("modelModal").classList.add("hidden");
     }
 
     function openModelModal() {
