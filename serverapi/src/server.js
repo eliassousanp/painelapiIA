@@ -318,6 +318,7 @@ async function syncSingleAccount(acc, shouldProbeOpus = false) {
   const accKey = acc.email || String(acc.id);
   const [catalogResult,bucketsResult]=await Promise.allSettled([fetchUserQuotas(token,acc.project_id,accKey,true),fetchUserQuotaBuckets(token,acc.project_id,accKey)]);
   let quotas=catalogResult.status==='fulfilled' && catalogResult.value?.models ? catalogResult.value : null;
+  if (quotas) quotas.catalogModelIds = Object.keys(quotas.models);
   const buckets=bucketsResult.status==='fulfilled' ? bucketsResult.value : null;
   if (!quotas && !buckets) {
     const errors = [catalogResult.reason, bucketsResult.reason].filter(Boolean);
@@ -472,6 +473,7 @@ async function syncSingleAccount(acc, shouldProbeOpus = false) {
     email: acc.email,
     name: acc.name,
     success: true,
+    catalogUpdated: catalogResult.status === 'fulfilled' && Boolean(catalogResult.value?.models),
     status: newStatus,
     hasOpus,
     availableOpusTokens,

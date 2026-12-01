@@ -349,7 +349,7 @@ foreach ($accounts as $acc) {
     $accOpusStat = getAccountOpusQuotaStatus($acc);
 
     foreach ($models as $mKey => $mInfo) {
-        if (!isset($mInfo['quotaInfo'])) continue;
+        if (!is_array($mInfo)) continue;
         // Filtra modelos descontinuados abaixo do 3.8
         if (preg_match('/(2\.5|3\.5|3\.6|3\.7)/i', $mKey)) continue;
 
@@ -570,7 +570,7 @@ require_once __DIR__ . '/includes/header.php';
                                     <strong class="<?= $group['color'] ?> whitespace-nowrap"><?= $percent === null ? '—' : $percent . '%' ?></strong>
                                 </div>
                                 <div class="h-1.5 rounded-full overflow-hidden bg-gray-700" role="progressbar" aria-label="Cota <?= htmlspecialchars($modelId, ENT_QUOTES, 'UTF-8') ?>" aria-valuemin="0" aria-valuemax="100"<?= $percent === null ? '' : ' aria-valuenow="' . $percent . '"' ?>><div class="h-full <?= $group['bar'] ?>" style="width: <?= $percent ?? 0 ?>%"></div></div>
-                                <p class="text-[10px] text-[var(--text-muted)]"><?= $stat['fractionCount'] ?> conta(s) com percentual informado</p>
+                                <p class="text-[10px] text-[var(--text-muted)]"><?= $stat['fractionCount'] ? $stat['fractionCount'] . ' conta(s) com percentual informado' : 'Cota e acesso não confirmados' ?></p>
                             </div>
                         <?php endforeach; ?>
                     <?php endif; ?>

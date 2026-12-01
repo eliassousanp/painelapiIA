@@ -9,6 +9,21 @@ $pageHeaderIcon = '<i class="fa-solid fa-microchip text-purple-400 mr-2.5"></i>'
 $msg = '';
 $error = '';
 
+function getAntigravityCatalog(PDO $db): array {
+    $models = [];
+    $rows = $db->query("SELECT quotas_json FROM antigravity_accounts WHERE is_active = 1 AND status <> 'banned' AND quotas_json IS NOT NULL");
+    foreach ($rows as $row) {
+        $catalog = json_decode($row['quotas_json'], true);
+        if (!is_array($catalog) || !is_array($catalog['catalogModelIds'] ?? null)) continue;
+        foreach ($catalog['catalogModelIds'] as $id) {
+            if (!is_string($id) || $id === '' || !isset($catalog['models'][$id])) continue;
+            $info = $catalog['models'][$id];
+            $models[$id] = ['upstream_model' => $id, 'name' => is_array($info) ? ($info['displayName'] ?? $id) : $id];
+        }
+    }
+    return array_values($models);
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
     if (!validate_csrf()) {
         $error = 'Sessão expirada ou token de segurança CSRF inválido. Recarregue a página.';
@@ -112,77 +127,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 );
 
                 if ($isAntigravity) {
-                    // Primeiro força uma sincronização fresca com o Google para atualizar o
-                    // catálogo salvo em antigravity_accounts.quotas_json antes de lê-lo.
-                    gateway_request('auth/antigravity/sync', 'GET', null, 30);
-
-                    // Catálogo real: lê os modelos que o Google retornou de verdade para as
-                    // contas conectadas (salvos em antigravity_accounts.quotas_json pelo gateway).
-                    // Assim o plano Ultra passa a mostrar exatamente os modelos liberados
-                    // (incluindo Gemini 4) em vez de uma lista fixa desatualizada.
-                    $importedModels = [];
-                    $seenModels = [];
-                    try {
-                        $stmtQuotas = $db->query("SELECT quotas_json FROM antigravity_accounts WHERE quotas_json IS NOT NULL AND quotas_json <> '' ORDER BY last_sync_at DESC");
-                        foreach ($stmtQuotas->fetchAll(PDO::FETCH_COLUMN) as $quotasRaw) {
-                            $quotas = json_decode($quotasRaw, true);
-                            if (!is_array($quotas) || empty($quotas['models']) || !is_array($quotas['models'])) {
-                                continue;
-                            }
-                            foreach ($quotas['models'] as $modelKey => $modelInfo) {
-                                $modelKey = trim((string)$modelKey);
-                                if ($modelKey === '' || isset($seenModels[$modelKey])) {
-                                    continue;
-                                }
-                                $seenModels[$modelKey] = true;
-                                $modelName = is_array($modelInfo) ? trim((string)($modelInfo['displayName'] ?? '')) : '';
-                                $importedModels[] = [
-                                    'upstream' => $modelKey,
-                                    'name' => $modelName !== '' ? $modelName : $modelKey
-                                ];
-                            }
-                        }
-                    } catch (Exception $e) {
-                        $importedModels = [];
+                    set_time_limit(0);
+                    $sync = gateway_request('auth/antigravity/sync', 'GET', null, 300);
+                    if (!$sync['success']) {
+                        $error = 'Não foi possível atualizar o catálogo das contas: ' . ($sync['error'] ?? 'falha na sincronização.');
+                    } elseif (array_filter($sync['data']['results'] ?? [], fn($result) => empty($result['catalogUpdated']))) {
+                        $error = 'Não foi possível atualizar o catálogo de todas as contas; os últimos modelos consultados foram preservados.';
+                    } else {
+                        $catalog = getAntigravityCatalog($db);
+                        if ($catalog) $msg = count($catalog) . ' modelos retornados pelo catálogo do Google nas contas ativas.';
+                        else $error = 'O Google não retornou modelos para as contas ativas.';
                     }
-
-                    // Fallback: se nenhuma conta tiver catálogo salvo ainda, usa a lista mínima conhecida.
-                    if (empty($importedModels)) {
-                        $importedModels = [
-                            ['upstream' => 'gemini-3.8-flash-medium', 'name' => 'Gemini 3.8 Flash Medium'],
-                            ['upstream' => 'gemini-3.8-flash-high', 'name' => 'Gemini 3.8 Flash High'],
-                            ['upstream' => 'claude-sonnet-4-6', 'name' => 'Claude Sonnet 4.6 (Thinking)'],
-                            ['upstream' => 'claude-opus-5.5', 'name' => 'Claude Opus 5.5 (Thinking)'],
-                            ['upstream' => 'claude-opus-4-6-thinking', 'name' => 'Claude Opus 4.6 (Legado)'],
-                            ['upstream' => 'gpt-oss-120b-medium', 'name' => 'GPT-OSS 120B (Medium)']
-                        ];
-                    }
-
-                    // Modelos Gemini 4 conhecidos (codinomes embutidos no cliente Antigravity).
-                    // O fetchAvailableModels do Google nem sempre devolve todos, então garantimos
-                    // que apareçam no catálogo para poderem ser cadastrados/mascarados no painel.
-                    $knownGemini4 = [
-                        ['upstream' => 'gemini-4-hydrogen-sonar', 'name' => 'Gemini 4 Hydrogen Sonar'],
-                        ['upstream' => 'gemini-4-argon-low', 'name' => 'Gemini 4 Argon (Low)'],
-                        ['upstream' => 'gemini-4-argon-medium', 'name' => 'Gemini 4 Argon (Medium)'],
-                        ['upstream' => 'gemini-4-argon-high', 'name' => 'Gemini 4 Argon (High)']
-                    ];
-                    $existingUpstreams = [];
-                    foreach ($importedModels as $imp) { $existingUpstreams[$imp['upstream']] = true; }
-                    foreach ($knownGemini4 as $km) {
-                        if (!isset($existingUpstreams[$km['upstream']])) {
-                            $importedModels[] = $km;
-                            $existingUpstreams[$km['upstream']] = true;
-                        }
-                    }
-
-                    $savedCount = 0;
-                    $stmtIns = $db->prepare("INSERT INTO provider_models (provider_id, upstream_model, name) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE name = VALUES(name)");
-                    foreach ($importedModels as $imp) {
-                        $stmtIns->execute([$providerId, $imp['upstream'], $imp['name']]);
-                        $savedCount++;
-                    }
-                    $msg = "⚡ Sucesso! Foram sincronizados $savedCount modelos do Google Antigravity para você cadastrar/mascarar no painel!";
                 } else {
                     $apiKey = !empty($customApiKey) ? preg_replace('/^Bearer\s+/i', '', $customApiKey) : '';
                     if (empty($apiKey)) {
@@ -326,24 +281,8 @@ foreach ($providers as $p) {
         $error='O filtro de modelos gratuitos da NVIDIA ainda não está disponível no banco. Reinicie a API para aplicar a migração.';
     }
 
-    // Fallback caso ainda não tenha sincronizado o provedor
-    if (empty($pModels) && !isNvidiaHostedProvider($p)) {
-        if ($pId == 2 || stripos($p['name'], 'antigravity') !== false) {
-            $pModels = [
-                ['upstream_model' => 'gemini-3.8-flash-medium', 'name' => 'Gemini 3.8 Flash Medium'],
-                ['upstream_model' => 'gemini-3.8-flash-high', 'name' => 'Gemini 3.8 Flash High'],
-                ['upstream_model' => 'claude-sonnet-4-6', 'name' => 'Claude Sonnet 4.6 (Thinking)'],
-                ['upstream_model' => 'claude-opus-5.5', 'name' => 'Claude Opus 5.5 (Thinking)'],
-                ['upstream_model' => 'claude-opus-4-6-thinking', 'name' => 'Claude Opus 4.6 (Legado)'],
-                ['upstream_model' => 'gpt-oss-120b-medium', 'name' => 'GPT-OSS 120B (Medium)']
-            ];
-        } else {
-            $pModels = [
-                ['upstream_model' => 'deepseek-v4-flash', 'name' => 'DeepSeek V4 Flash'],
-                ['upstream_model' => 'deepseek-v3.2', 'name' => 'DeepSeek V3.2'],
-                ['upstream_model' => 'deepseek-v4-pro-202606', 'name' => 'DeepSeek V4 Pro']
-            ];
-        }
+    if (!isNvidiaHostedProvider($p) && ($pId == 2 || stripos($p['name'], 'antigravity') !== false || stripos($p['name'], 'google') !== false || stripos($p['base_url'], 'googleapis') !== false)) {
+        $pModels = getAntigravityCatalog($db);
     }
     $providerModelsMap[$pId] = $pModels;
 }
