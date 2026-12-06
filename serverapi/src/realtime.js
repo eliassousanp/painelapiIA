@@ -785,7 +785,7 @@ ${toolsList}`;
       // no fim, se não era chamada de função, o texto segurado é liberado normalmente.
       if (!holdingForJson && session.tools && session.tools.length > 0) {
         const pending = replyText.slice(emittedLength);
-        if (/^\s*[\{`]/.test(replyText) || /\{\s*"function_call"|```json/i.test(pending)) {
+        if (/^\s*[\{`\[]/.test(replyText) || /\{\s*"function_call"|```json|\[\s*Chamei a ferramenta/i.test(pending)) {
           holdingForJson = true;
         }
       }
@@ -1213,11 +1213,26 @@ function cleanTextForSpeech(text) {
     .trim();
 }
 
-// Acha {"function_call": {...}} em qualquer posição do texto (com ou sem ```json e frase antes).
+// Acha a chamada de função escrita no texto pelo modelo, em qualquer posição:
+//  - {"function_call": {...}} (com ou sem ```json e frase antes)
+//  - [Chamei a ferramenta NOME com os argumentos {...}] (imitação do marcador do histórico)
 function extractFunctionCallFromText(text) {
   const src = String(text || '');
+  const marcador = src.match(/\[\s*Chamei a ferramenta\s+([\w.-]+)\s+com os argumentos\s*(?=\{)/i);
+  if (marcador) {
+    const args = parseBalancedJson(src, marcador.index + marcador[0].length);
+    if (args && typeof args === 'object') return { name: marcador[1], arguments: args };
+  }
   const start = src.search(/\{\s*"function_call"/);
   if (start === -1) return null;
+  const parsed = parseBalancedJson(src, start);
+  const fc = parsed && parsed.function_call;
+  if (fc && fc.name) return { name: fc.name, arguments: fc.arguments || fc.args || {} };
+  return null;
+}
+
+// Faz o parse do objeto JSON que começa em src[start] === '{', contando chaves.
+function parseBalancedJson(src, start) {
   let depth = 0, inStr = false, esc = false;
   for (let i = start; i < src.length; i++) {
     const ch = src[i];
@@ -1230,12 +1245,7 @@ function extractFunctionCallFromText(text) {
     if (ch === '"') inStr = true;
     else if (ch === '{') depth++;
     else if (ch === '}' && --depth === 0) {
-      try {
-        const parsed = JSON.parse(src.slice(start, i + 1));
-        const fc = parsed.function_call;
-        if (fc && fc.name) return { name: fc.name, arguments: fc.arguments || fc.args || {} };
-      } catch (e) { }
-      return null;
+      try { return JSON.parse(src.slice(start, i + 1)); } catch (e) { return null; }
     }
   }
   return null;
