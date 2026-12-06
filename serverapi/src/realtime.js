@@ -696,6 +696,9 @@ ${toolsList}`;
     let account = null;
     let fnCall = null;
 
+    // Modelos com raciocínio gastam tokens antes de responder; com ferramentas, 480 cortava a chamada de função
+    const maxOutTokens = session.tools?.length > 0 ? 1500 : 480;
+
     const geminiTools = (gateway.convertToolsToGemini && session.tools?.length > 0)
       ? gateway.convertToolsToGemini(session.tools)
       : null;
@@ -715,6 +718,8 @@ ${toolsList}`;
     // Estado de bloco de código (```), persistente entre as frases do streaming.
     // Serve para NÃO enviar trechos de código para a voz (o TTS lia o código inteiro).
     let ttsInsideCode = false;
+    let holdingForJson = false; // texto segurado por parecer JSON de chamada de função
+    let emittedLength = 0;      // quanto de replyText já foi enviado ao cliente
     function extractSpeakable(sentence) {
       let out = '';
       const parts = String(sentence || '').split('```');
@@ -774,6 +779,19 @@ ${toolsList}`;
       if (!deltaText) return;
 
       replyText += deltaText;
+
+      // Com ferramentas ativas, o modelo pode chamar a função escrevendo JSON no texto.
+      // A partir do primeiro sinal de JSON, segura o texto (não manda para a tela nem para a voz);
+      // no fim, se não era chamada de função, o texto segurado é liberado normalmente.
+      if (!holdingForJson && session.tools && session.tools.length > 0) {
+        const pending = replyText.slice(emittedLength);
+        if (/^\s*[\{`]/.test(replyText) || /\{\s*"function_call"|```json/i.test(pending)) {
+          holdingForJson = true;
+        }
+      }
+      if (holdingForJson) return;
+      emittedLength = replyText.length;
+
       sentenceBuffer += deltaText;
 
       // Emite delta de texto em tempo real para a interface
@@ -826,7 +844,7 @@ ${toolsList}`;
           contents,
           finalSystemInstruction,
           session.model,
-          { temperature: session.temperature || 0.7, maxOutputTokens: 480, tools: geminiTools }
+          { temperature: session.temperature || 0.7, maxOutputTokens: maxOutTokens, tools: geminiTools }
         );
         account = acc;
         const actualResp = googleResp.response || googleResp;
@@ -849,7 +867,7 @@ ${toolsList}`;
           contents,
           finalSystemInstruction,
           session.model,
-          { temperature: session.temperature || 0.7, maxOutputTokens: 480, tools: geminiTools },
+          { temperature: session.temperature || 0.7, maxOutputTokens: maxOutTokens, tools: geminiTools },
           (chunkText, chunkFc) => onStreamToken(chunkText, chunkFc),
           abortController.signal
         );
@@ -860,7 +878,7 @@ ${toolsList}`;
           contents,
           finalSystemInstruction,
           session.model,
-          { temperature: session.temperature || 0.7, maxOutputTokens: 480, tools: geminiTools }
+          { temperature: session.temperature || 0.7, maxOutputTokens: maxOutTokens, tools: geminiTools }
         );
         account = acc;
         const actualResp = googleResp.response || googleResp;
@@ -883,23 +901,33 @@ ${toolsList}`;
 
     if (abortController.signal.aborted || ws.readyState !== 1) return;
 
-    // Fallback: se não veio functionCall nativo, detectar JSON no texto
+    // Fallback: se não veio functionCall nativo, detectar JSON no texto (mesmo com texto em volta)
     if (!fnCall) {
-      try {
-        const cleanJson = replyText.trim().replace(/^```json\s*|```$/g, '').trim();
-        if (cleanJson.includes('"function_call"')) {
-          const parsed = JSON.parse(cleanJson);
-          if (parsed.function_call && parsed.function_call.name) {
-            fnCall = parsed.function_call;
-          }
-        }
-      } catch (e) { }
+      fnCall = extractFunctionCallFromText(replyText);
+    }
+
+    // Era texto normal que tinha sido segurado: libera para a tela e para a voz
+    if (!fnCall && holdingForJson) {
+      const heldText = replyText.slice(emittedLength);
+      if (heldText) {
+        sendEvent(ws, 'response.text.delta', { response_id: responseId, item_id: outputItemId, delta: heldText });
+        sendEvent(ws, 'response.audio_transcript.delta', { response_id: responseId, item_id: outputItemId, delta: heldText });
+        sentenceBuffer += heldText;
+      }
+      emittedLength = replyText.length;
     }
 
     if (fnCall) {
       console.log(`[Realtime Function Call] Executando ferramenta: "${fnCall.name}"`);
       const callId = 'call_' + crypto.randomBytes(8).toString('hex');
       const argsStr = typeof fnCall.arguments === 'string' ? fnCall.arguments : JSON.stringify(fnCall.arguments || {});
+
+      // Registra a chamada no histórico. Sem isso o modelo via só o "resultado da ação"
+      // sem a chamada antes, e aprendia a responder "adicionado" sem chamar a ferramenta.
+      session.conversation.push({
+        role: 'assistant',
+        content: `[Chamei a ferramenta ${fnCall.name} com os argumentos ${argsStr}]`
+      });
 
       sendEvent(ws, 'response.function_call_arguments.done', {
         response_id: responseId,
@@ -1183,6 +1211,34 @@ function cleanTextForSpeech(text) {
     .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE00}-\u{FE0F}\u{1F1E6}-\u{1F1FF}\u{2190}-\u{21FF}\u{2B00}-\u{2BFF}]/gu, ' ') // remove emojis/símbolos
     .replace(/\s+/g, ' ')                          // normaliza espaços múltiplos
     .trim();
+}
+
+// Acha {"function_call": {...}} em qualquer posição do texto (com ou sem ```json e frase antes).
+function extractFunctionCallFromText(text) {
+  const src = String(text || '');
+  const start = src.search(/\{\s*"function_call"/);
+  if (start === -1) return null;
+  let depth = 0, inStr = false, esc = false;
+  for (let i = start; i < src.length; i++) {
+    const ch = src[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') inStr = true;
+    else if (ch === '{') depth++;
+    else if (ch === '}' && --depth === 0) {
+      try {
+        const parsed = JSON.parse(src.slice(start, i + 1));
+        const fc = parsed.function_call;
+        if (fc && fc.name) return { name: fc.name, arguments: fc.arguments || fc.args || {} };
+      } catch (e) { }
+      return null;
+    }
+  }
+  return null;
 }
 
 function splitIntoSentences(text) {
