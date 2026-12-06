@@ -230,7 +230,11 @@ class AntigravityAccountPool {
             this.releaseAccount(account.id);
             throw error;
           }
+          // Token não renovou (refresh_token revogado/expirado ou Google fora):
+          // descansa a conta por 2 min para não re-selecionar a mesma conta morta
+          // a cada 250ms e travar as contas boas durante o failover.
           this.releaseAccount(account.id);
+          stat.cooldownUntil = Date.now() + 120000;
         }
       }
 
@@ -283,7 +287,13 @@ class AntigravityAccountPool {
     if (isPermissionDenied) {
       console.warn(`[Pool Manager] ⚠️ Conta #${accId} (${accountEmail || 'N/A'}) recebeu 403 PERMISSION_DENIED no modelo "${actualModel}" (sem assinatura Premium/Opus neste modelo, mas a conta NÃO está banida). Aplicando cooldown de 24h apenas para este modelo.`);
       if (!stat.modelCooldowns) stat.modelCooldowns = new Map();
-      stat.modelCooldowns.set(actualModel, Date.now() + 86400000);
+      if (actualModel) {
+        stat.modelCooldowns.set(actualModel, Date.now() + 86400000);
+      } else {
+        // Google não disse qual modelo: descansa a conta por 60s em vez de
+        // gravar um cooldown na chave vazia (que nunca casa com modelo real).
+        stat.cooldownUntil = Date.now() + 60000;
+      }
       return;
     }
 
@@ -295,6 +305,19 @@ class AntigravityAccountPool {
         console.error('[Pool Manager] Erro ao desativar conta banida no banco:', dbErr.message);
       }
       stat.cooldownUntil = Infinity; // Nunca mais seleciona nesta execução
+      return;
+    }
+
+    if (status === 401) {
+      // Token inválido/expirado: força renovação na próxima aquisição (zera o
+      // vencimento no banco) e descansa a conta por 15s para não repetir o 401.
+      stat.cooldownUntil = Date.now() + 15000;
+      try {
+        await this.pool.query('UPDATE antigravity_accounts SET token_expires_at = NOW() WHERE id = ?', [accId]);
+      } catch (dbErr) {
+        console.error('[Pool Manager] Erro ao marcar token para renovação:', dbErr.message);
+      }
+      console.warn(`[Pool Manager] Conta #${accId} (${accountEmail || 'N/A'}) retornou 401 (token inválido). Forçando renovação e cooldown de 15s.`);
       return;
     }
 
